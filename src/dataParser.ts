@@ -35,6 +35,9 @@ export interface SlicerSection {
     sectionSort: number;
     /** Items in this section, sorted by sortOrder */
     items: SlicerItem[];
+    /** Simple mode only: queryName of the Fields column behind this section
+     * (the format-pane selector for its sectionOverride settings). */
+    fieldQueryName?: string;
 }
 
 /* ─── Bridge Table Row ─── */
@@ -136,7 +139,10 @@ export function parseDataView(dataView: DataView, locale?: string): SlicerSectio
     // the visual lands it in Category (the first well). Bridge mode (both
     // bound) is unchanged.
     const effLabelIdx = labelIdx !== undefined ? labelIdx : catIdx;
-    if (effLabelIdx === undefined) return [];
+    // Simple mode (#1186): Category and Label both unbound, one or more
+    // columns in the Fields well. Advanced (table-driven) mode wins whenever
+    // Category or Label is bound, so every saved report keeps its behaviour.
+    if (effLabelIdx === undefined) return parseFieldsWell(dataView, locale);
     const singleSectionName: string | null = (catIdx === undefined || labelIdx === undefined)
         ? (categories[effLabelIdx].source.displayName || "Filter")
         : null;
@@ -276,5 +282,121 @@ export function parseDataView(dataView: DataView, locale?: string): SlicerSectio
     // Sort sections by their minimum sortOrder
     sections.sort((a, b) => a.sectionSort - b.sectionSort);
 
+    return sections;
+}
+
+/* ─── Simple mode: the Fields well (#1186) ─── */
+
+/** Spacing between field sections in the shared numeric sort key, so a
+ * section's minimum item sort (which update() recomputes from its items)
+ * still equals its position in the Fields well. */
+const FIELD_SORT_STRIDE = 1e6;
+
+function readSectionOverride(source: powerbi.DataViewMetadataColumn): { displayMode: string; selectionMode: string; defaultValue: string } {
+    const o = (source as { objects?: powerbi.DataViewObjects }).objects?.sectionOverride || {};
+    const text = (v: unknown) => (typeof v === "string" ? v : "");
+    return {
+        displayMode: text(o.displayMode).toLowerCase(),
+        selectionMode: text(o.selectionMode).toLowerCase(),
+        defaultValue: text(o.defaultValue),
+    };
+}
+
+function compareRaw(a: powerbi.PrimitiveValue, b: powerbi.PrimitiveValue): number {
+    const blankA = a === null || a === undefined, blankB = b === null || b === undefined;
+    if (blankA || blankB) return blankA === blankB ? 0 : blankA ? 1 : -1;
+    const ka = a instanceof Date ? a.getTime() : a, kb = b instanceof Date ? b.getTime() : b;
+    if (typeof ka === "number" && typeof kb === "number") return ka - kb;
+    return String(ka).localeCompare(String(kb), undefined, { numeric: true });
+}
+
+export interface FieldColumnInfo {
+    column: powerbi.DataViewCategoryColumn;
+    name: string;
+    queryName: string;
+    override: { displayMode: string; selectionMode: string; defaultValue: string };
+}
+
+/**
+ * The Fields-well columns in well order, each with its unique section name
+ * (display name; a repeat gets " (2)" since names key selections) and the
+ * sectionOverride values persisted against it. `advanced` is true when
+ * Category or Label is bound, which makes the visual ignore Fields.
+ */
+export function describeFieldsWell(dataView: DataView): { advanced: boolean; fields: FieldColumnInfo[] } {
+    const categories = dataView?.categorical?.categories || [];
+    const advanced = categories.some(c => c.source.roles?.category || c.source.roles?.label);
+    const usedNames = new Set<string>();
+    const fields = categories.filter(c => c.source.roles?.fields).map((column, fieldIndex) => {
+        const baseName = column.source.displayName || `Field ${fieldIndex + 1}`;
+        let name = baseName;
+        for (let n = 2; usedNames.has(name); n++) name = `${baseName} (${n})`;
+        usedNames.add(name);
+        return { column, name, queryName: column.source.queryName || "", override: readSectionOverride(column.source) };
+    });
+    return { advanced, fields };
+}
+
+/**
+ * One section per column in the Fields well. Items are the column's distinct
+ * values, sorted ascending; the filter target is the column itself (source.expr,
+ * then queryName), so a selection filters that column directly. Per-section
+ * display mode, selection mode and default come from the sectionOverride
+ * object persisted against the column (format pane, selector = column queryName).
+ */
+function parseFieldsWell(dataView: DataView, locale?: string): SlicerSection[] {
+    const sections: SlicerSection[] = [];
+    describeFieldsWell(dataView).fields.forEach(({ column, name, queryName, override }, fieldIndex) => {
+        const seen = new Set<string>();
+        const raws: powerbi.PrimitiveValue[] = [];
+        for (const raw of column.values || []) {
+            const key = JSON.stringify(raw instanceof Date ? raw.toISOString() : raw ?? null);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            raws.push(raw);
+        }
+        if (raws.length === 0) return;
+        raws.sort(compareRaw);
+
+        const items: SlicerItem[] = raws.map((raw, rank) => ({
+            label: raw === null || raw === undefined ? "(Blank)"
+                : raw === "" ? "(Empty)"
+                : raw instanceof Date ? raw.toLocaleDateString(locale)
+                : typeof raw === "number" ? formatModelNumber(raw, column.source.format, locale)
+                : String(raw),
+            rawValue: raw instanceof Date ? raw.toISOString() : raw ?? null,
+            value: "",
+            shortLabel: "",
+            sort: fieldIndex * FIELD_SORT_STRIDE + rank,
+        }));
+
+        let filterTarget = extractColumnTarget(column);
+        if (!filterTarget) {
+            const qn = column.source.queryName || "";
+            const dotIdx = qn.lastIndexOf(".");
+            if (dotIdx > 0) {
+                filterTarget = {
+                    table: qn.substring(0, dotIdx).replace(/^'|'$/g, ""),
+                    column: qn.substring(dotIdx + 1),
+                };
+            }
+        }
+
+        const displayModeSet = override.displayMode === "chips" || override.displayMode === "dropdown";
+        const selectionModeSet = override.selectionMode === "single" || override.selectionMode === "multi";
+        sections.push({
+            name,
+            displayMode: displayModeSet ? override.displayMode : (items.length <= 8 ? "chips" : "dropdown"),
+            displayModeFromData: displayModeSet,
+            selectionMode: selectionModeSet ? override.selectionMode : "single",
+            selectionModeFromData: selectionModeSet,
+            interactive: filterTarget !== null,
+            filterTarget,
+            defaultValue: override.defaultValue,
+            sectionSort: fieldIndex * FIELD_SORT_STRIDE,
+            items,
+            fieldQueryName: queryName,
+        });
+    });
     return sections;
 }

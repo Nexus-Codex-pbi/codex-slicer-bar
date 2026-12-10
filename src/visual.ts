@@ -18,9 +18,9 @@ import IFilter = powerbi.IFilter;
 import { dataViewWildcard } from "powerbi-visuals-utils-dataviewutils";
 import { ColorHelper } from "powerbi-visuals-utils-colorutils";
 
-import { VisualFormattingSettingsModel, textAlignFor } from "./settings";
+import { VisualFormattingSettingsModel, SectionOverrideCard, textAlignFor } from "./settings";
 import { toRgba, compositeOver, contrastInk, contrastRatio, mutedInk } from "./shared/colorHelpers";
-import { parseDataView, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
+import { parseDataView, describeFieldsWell, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
 import { Theme, accentToken, bandColor } from "./shared/bandEngine";
 import { surfaceTokens, TABULAR_NUMS } from "./shared/designTokens";
 import {
@@ -356,6 +356,17 @@ export class Visual implements IVisual {
             this.titleColorAuthored = (dv.metadata?.objects as any)?.titleSettings?.titleColor != null;
 
             const parsed = parseDataView(dv, this.host.locale);
+
+            // Simple mode pane (#1186): per-section settings appear only when
+            // the Fields well is bound, so a report without it keeps its pane.
+            const fieldsWell = describeFieldsWell(dv);
+            if (fieldsWell.fields.length) {
+                this.formattingSettings.addFieldsCard(new SectionOverrideCard(
+                    fieldsWell.fields.map(f => ({ name: f.name, queryName: f.queryName, ...f.override })),
+                    fieldsWell.advanced,
+                    String(this.formattingSettings.slicerBarCard.defaultSelectionMode.value?.value || "single"),
+                ));
+            }
             if (!parsed.length) {
                 this.resetData();
                 this.renderSlicerBar(options.viewport.width);

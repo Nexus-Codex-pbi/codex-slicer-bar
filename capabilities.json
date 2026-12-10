@@ -1,6 +1,12 @@
 {
   "dataRoles": [
     {
+      "displayName": "Fields",
+      "name": "fields",
+      "description": "Simple mode: drop in one or more columns; each becomes a section of its own values and filters that column directly. If Category or Label is bound, Advanced mode (driven by a configuration table) is used and Fields is ignored. Sync slicers is not supported: Power BI disables it for a custom slicer bound to more than one field.",
+      "kind": "Grouping"
+    },
+    {
       "displayName": "Category",
       "name": "category",
       "description": "Section grouping — each distinct value creates a slicer section",
@@ -647,6 +653,11 @@
             {
               "for": {
                 "in": "defaultValue"
+              }
+            },
+            {
+              "for": {
+                "in": "fields"
               }
             }
           ],

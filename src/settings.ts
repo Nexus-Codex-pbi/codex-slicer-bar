@@ -184,6 +184,86 @@ export class SlicerBarSettings extends FormattingSettingsCard {
     ];
 }
 
+/** Pane wording for the Fields well (#1186). One source for the card and its groups. */
+export const FIELDS_MODE_RULE =
+    "Each column in Fields becomes its own section and filters that column directly. " +
+    "If Category or Label is bound, the visual uses Advanced mode (driven by a configuration table) and ignores Fields. " +
+    "Sync slicers is not supported: Power BI disables it for a custom slicer bound to more than one field.";
+export const FIELDS_IGNORED_REASON =
+    "Advanced mode is on because Category or Label is bound, so Fields is ignored. Remove Category and Label to use Fields.";
+
+export interface FieldSectionPane {
+    name: string;
+    queryName: string;
+    displayMode: string;
+    selectionMode: string;
+    defaultValue: string;
+}
+
+/**
+ * Per-section settings for simple mode (#1186). Reuses the sectionOverride
+ * object declared in capabilities since 1.0 (displayMode, selectionMode,
+ * defaultValue); each group binds to one Fields column through a metadata
+ * selector (its queryName), so values persist per column. Built per update
+ * and added to the model only when the Fields well is bound, so the pane of a
+ * report that never binds Fields is unchanged.
+ */
+export class SectionOverrideCard extends formattingSettings.CompositeCard {
+    name = "sectionOverride";
+    displayName = "Fields sections";
+    description = FIELDS_MODE_RULE;
+    groups: formattingSettings.Group[] = [];
+
+    constructor(sections: FieldSectionPane[], ignored: boolean, globalSelection: string) {
+        super();
+        this.groups = sections.map((section, i) => {
+            const selector = { metadata: section.queryName };
+            const displayItems = [
+                { displayName: "Auto", value: "auto" },
+                { displayName: "Chips", value: "chips" },
+                { displayName: "Dropdown", value: "dropdown" },
+            ];
+            const selectionItems = [
+                { displayName: "Single", value: "single" },
+                { displayName: "Multi", value: "multi" },
+            ];
+            const display = section.displayMode === "chips" || section.displayMode === "dropdown" ? section.displayMode : "auto";
+            const selection = section.selectionMode === "single" || section.selectionMode === "multi" ? section.selectionMode : globalSelection;
+            return new formattingSettings.Group({
+                name: `fieldSection${i}`,
+                displayName: section.name,
+                collapsible: true,
+                disabled: ignored,
+                disabledReason: ignored ? FIELDS_IGNORED_REASON : undefined,
+                slices: [
+                    new formattingSettings.ItemDropdown({
+                        name: "displayMode",
+                        displayName: "Display mode",
+                        items: displayItems,
+                        value: displayItems.find(item => item.value === display),
+                        selector,
+                    }),
+                    new formattingSettings.ItemDropdown({
+                        name: "selectionMode",
+                        displayName: "Selection mode",
+                        items: selectionItems,
+                        value: selectionItems.find(item => item.value === selection) || selectionItems[0],
+                        selector,
+                    }),
+                    new formattingSettings.TextInput({
+                        name: "defaultValue",
+                        displayName: "Default value",
+                        description: "Item label to select when the report opens. Leave empty for no default.",
+                        placeholder: "",
+                        value: section.defaultValue,
+                        selector,
+                    }),
+                ],
+            });
+        });
+    }
+}
+
 export class VisualFormattingSettingsModel extends FormattingSettingsModel {
     titleSettings = new TitleSettings();
     slicerBarCard = new SlicerBarSettings();
@@ -205,4 +285,9 @@ export class VisualFormattingSettingsModel extends FormattingSettingsModel {
     licence = new LicenceSettings();
 
     cards = [this.titleSettings, this.slicerBarCard, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
+
+    /** Simple mode (#1186): the Fields sections card sits right after Slicer Bar. */
+    addFieldsCard(card: SectionOverrideCard): void {
+        (this.cards as formattingSettings.Cards[]).splice(this.cards.indexOf(this.slicerBarCard) + 1, 0, card);
+    }
 }
