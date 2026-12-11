@@ -20,7 +20,7 @@ import { ColorHelper } from "powerbi-visuals-utils-colorutils";
 
 import { VisualFormattingSettingsModel, SectionOverrideCard, textAlignFor } from "./settings";
 import { toRgba, compositeOver, contrastInk, contrastRatio, mutedInk } from "./shared/colorHelpers";
-import { parseDataView, describeFieldsWell, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
+import { parseDataView, describeFieldsWell, parseStatus, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
 import { Theme, accentToken, bandColor } from "./shared/bandEngine";
 import { surfaceTokens, TABULAR_NUMS } from "./shared/designTokens";
 import {
@@ -146,6 +146,11 @@ export class Visual implements IVisual {
     // a saved report that set this colour renders exactly as it renders today.
     private chipTextColorAuthored: boolean = false;
     private labelColorAuthored = false;
+    // Status chip (#1192): the chosen, formatted Status measure text (null =
+    // no chip) and whether the author set each of its two colours.
+    private statusText: string | null = null;
+    private statusFillAuthored = false;
+    private statusTextAuthored = false;
     private titleColorAuthored = false;
     private resolvedLabelColorHex = "#5e5d5a";
 
@@ -287,6 +292,7 @@ export class Visual implements IVisual {
         this.target.style.display = "";
 
         if (!options?.dataViews?.[0]) {
+            this.statusText = null;
             this.resetData();
             this.renderSlicerBar(options.viewport.width);
             this.events.renderingFinished(options);
@@ -371,6 +377,18 @@ export class Visual implements IVisual {
             this.titleColorAuthored = (dv.metadata?.objects as any)?.titleSettings?.titleColor != null;
 
             const parsed = parseDataView(dv, this.host.locale);
+
+            // Status chip (#1192): read-only, outside this.sections, so no
+            // selection, filter or Clear all ever reaches it. Its card is shown
+            // only while the Status well is bound (metadata carries the column
+            // even when it has no rows).
+            const statusBound = (dv.metadata?.columns || []).some(c => c?.roles?.status)
+                || (dv.categorical?.values || []).some(c => c?.source?.roles?.status);
+            this.formattingSettings.statusChip.visible = statusBound;
+            this.statusText = statusBound ? parseStatus(dv, this.host.locale) : null;
+            const statusObject = (dv.metadata?.objects as any)?.statusChip;
+            this.statusFillAuthored = statusObject?.fillColor != null;
+            this.statusTextAuthored = statusObject?.textColor != null;
 
             // Simple mode pane (#1186): per-section settings appear only when
             // the Fields well is bound, so a report without it keeps its pane.
@@ -774,6 +792,11 @@ export class Visual implements IVisual {
         const visibleSections = this.sections.filter((section, index) =>
             index < maxSections || (this.selections.get(section.name)?.size || 0) > 0);
 
+        // Status chip (#1192), Start: the first bar item after an inline title.
+        const statusPosition = String(this.formattingSettings.statusChip.position?.value?.value || "end");
+        const startChip = statusPosition === "start" ? this.makeStatusChip(s) : null;
+        if (startChip) this.slicerRow.appendChild(startChip);
+
         let stack: HTMLElement | null = null;
         if (stacked && visibleSections.length > 0) {
             stack = document.createElement("div");
@@ -833,6 +856,11 @@ export class Visual implements IVisual {
             }
         }
         this.sectionHost = this.slicerRow;
+        if (startChip && !stack && sectionCount > 0) {
+            const sep = document.createElement("span");
+            sep.className = "osb-slicer-sep";
+            startChip.after(sep);
+        }
 
         // v2 suite-level Clear All + total-active count (LOOK-05) — right-
         // justified via CSS margin-left:auto, only when at least one
@@ -870,6 +898,11 @@ export class Visual implements IVisual {
             totalEl.style.color = hc ? fg : secondaryInk;
             this.slicerRow.appendChild(totalEl);
         }
+        // Status chip (#1192), End (default): the last bar item.
+        if (statusPosition !== "start") {
+            const endChip = this.makeStatusChip(s);
+            if (endChip) this.slicerRow.appendChild(endChip);
+        }
         if (this.filterError) {
             const error = document.createElement("span");
             error.className = "osb-filter-error";
@@ -882,6 +915,38 @@ export class Visual implements IVisual {
             Array.from(this.target.querySelectorAll<HTMLElement>("[data-focus-key]"))
                 .find(element => element.dataset.focusKey === focusKey)?.focus();
         }
+    }
+
+    /* ─── Status chip (#1192) ─── */
+
+    /** The read-only Status chip, or null (well unbound, all blank, or Show
+     *  off). A plain span with role="status": not a button, not focusable, no
+     *  listeners, never in this.sections — clicks and keys select nothing and
+     *  Clear all cannot remove it. Right-click bubbles to the root's context
+     *  menu handler like every other bar element (1180.2.5). */
+    private makeStatusChip(s: any): HTMLElement | null {
+        const card = this.formattingSettings.statusChip;
+        if (this.statusText === null || !card.show.value) return null;
+        const prefix = String(card.prefix.value ?? "");
+        const text = prefix.trim() ? `${prefix.replace(/\s+$/, "")} ${this.statusText}` : this.statusText;
+        const chip = document.createElement("span");
+        chip.className = "osb-status-chip";
+        chip.setAttribute("role", "status");
+        chip.setAttribute("aria-label", text);
+        chip.textContent = text;
+        this.applyChipFont(chip, s, "500");
+        if (this.isHighContrast) {
+            chip.style.color = this.colorPalette.foreground.value;
+            return chip;
+        }
+        // No fill by default: the chip sits on the bar's own composited surface
+        // and takes that tone's muted ink (legible at 4.5:1 via defaultInk).
+        // A fill or text colour the author set is used as set.
+        const fill = this.statusFillAuthored ? card.fillColor.value.value : null;
+        if (fill) chip.style.background = fill;
+        chip.style.color = this.statusTextAuthored ? card.textColor.value.value
+            : this.defaultInk(fill || this.resolvedRootSurfaceHex, surfaceTokens(this.resolvedTheme).muted);
+        return chip;
     }
 
     /* ─── Static Section (non-interactive display) ─── */

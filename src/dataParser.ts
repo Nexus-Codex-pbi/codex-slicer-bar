@@ -3,6 +3,7 @@
 import powerbi from "powerbi-visuals-api";
 import DataView = powerbi.DataView;
 import { formatModelNumber } from "./shared/numberFormat";
+import { formatDate } from "./shared/dateFormat";
 
 /* ─── Interfaces ─── */
 
@@ -442,4 +443,43 @@ function parseFieldsWell(dataView: DataView, locale?: string): SlicerSection[] {
         });
     });
     return sections;
+}
+
+/* ─── Status measure (#1192) ─── */
+
+const isBlank = (v: unknown): boolean => v === null || v === undefined || v === "";
+
+/**
+ * The Status well's text, or null when the well is unbound or every value is
+ * blank (no chip). The measure arrives once per category row (categorical
+ * mapping), so one value is chosen (Orion, 2026-12-11):
+ *   - a date measure (column type dateTime, or Date values): the LATEST non-blank
+ *     date, formatted with the column's own format string (shared dateFormat);
+ *   - anything else: the FIRST non-blank value in row order — a number through
+ *     the shared formatModelNumber with the column's format, text as written.
+ * With no Category or Fields bound there is one row, the measure's total.
+ */
+export function parseStatus(dataView: DataView, locale?: string): string | null {
+    const column = dataView?.categorical?.values?.find(c => c?.source?.roles?.status);
+    if (!column) return null;
+    const source = column.source;
+    const values = (column.values || []) as unknown[];
+    const format = source.format;
+    const isDateType = !!source.type?.dateTime || values.some(v => v instanceof Date);
+    if (isDateType) {
+        let latest: Date | null = null;
+        for (const v of values) {
+            if (isBlank(v)) continue;
+            const d = v instanceof Date ? v : new Date(v as string | number);
+            if (!Number.isFinite(d.getTime())) continue;
+            if (!latest || d.getTime() > latest.getTime()) latest = d;
+        }
+        if (!latest) return null;
+        const text = formatDate(latest, format, locale || "en-US");
+        return text === "" ? null : text;
+    }
+    const first = values.find(v => !isBlank(v));
+    if (first === undefined) return null;
+    if (typeof first === "number") return Number.isFinite(first) ? formatModelNumber(first, format, locale) : null;
+    return String(first);
 }

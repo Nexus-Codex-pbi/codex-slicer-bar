@@ -59,6 +59,12 @@
       "name": "relateBy",
       "description": "Optional, Fields mode only. A measure from the table that links your Fields columns (for example a fact table's count or sum). Use it when the columns come from tables that are only connected through that table: each section then lists the values that have data for this measure.",
       "kind": "Measure"
+    },
+    {
+      "displayName": "Status",
+      "name": "status",
+      "description": "Optional. A measure shown as a read-only chip, for example a last-load date (\"Data to 10/12/2026\"). It uses the measure's own format string and cannot be clicked.",
+      "kind": "Measure"
     }
   ],
   "objects": {
@@ -76,6 +82,58 @@
             "filter": {
               "selfFilterEnabled": false
             }
+          }
+        }
+      }
+    },
+    "statusChip": {
+      "displayName": "Status chip",
+      "properties": {
+        "show": {
+          "displayName": "Show",
+          "type": {
+            "bool": true
+          }
+        },
+        "prefix": {
+          "displayName": "Prefix label",
+          "type": {
+            "text": true
+          }
+        },
+        "textColor": {
+          "displayName": "Text colour",
+          "type": {
+            "fill": {
+              "solid": {
+                "color": true
+              }
+            }
+          }
+        },
+        "fillColor": {
+          "displayName": "Chip fill",
+          "type": {
+            "fill": {
+              "solid": {
+                "color": true
+              }
+            }
+          }
+        },
+        "position": {
+          "displayName": "Position",
+          "type": {
+            "enumeration": [
+              {
+                "displayName": "Start",
+                "value": "start"
+              },
+              {
+                "displayName": "End",
+                "value": "end"
+              }
+            ]
           }
         }
       }
@@ -648,6 +706,9 @@
           },
           "relateBy": {
             "max": 1
+          },
+          "status": {
+            "max": 1
           }
         }
       ],
@@ -711,6 +772,11 @@
             {
               "bind": {
                 "to": "relateBy"
+              }
+            },
+            {
+              "bind": {
+                "to": "status"
               }
             }
           ]

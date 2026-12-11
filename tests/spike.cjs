@@ -238,7 +238,11 @@ check("p: capabilities add relateBy as an optional Measure role (max 1) bound to
     assert.ok(role && role.kind === "Measure", "relateBy is a Measure role");
     const m = caps.dataViewMappings[0];
     assert.deepStrictEqual(m.conditions[0].relateBy, { max: 1 });
-    assert.deepStrictEqual(m.categorical.values, { select: [{ bind: { to: "relateBy" } }] });
+    // #1192 adds the Status measure as the second binding; the full list stays pinned.
+    assert.deepStrictEqual(m.categorical.values.select[0], { bind: { to: "relateBy" } });
+    assert.strictEqual(m.categorical.values.select.length, 2);
+    assert.deepStrictEqual(m.categorical.values.select[1], { bind: { to: "status" } });
+    assert.deepStrictEqual(Object.keys(m.categorical.values), ["select"]);
 });
 
 let passed = 0, failed = 0;

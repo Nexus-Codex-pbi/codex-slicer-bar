@@ -302,9 +302,66 @@ export class SectionOverrideCard extends formattingSettings.CompositeCard {
     }
 }
 
+/**
+ * Status chip (#1192): a read-only chip showing the Status measure (e.g.
+ * [Last Complete Load] → "Data to 10/12/2026"). The card is in the model so
+ * populate reads its saved values, but it is shown in the pane only while the
+ * Status well is bound (visual.ts sets `visible`), the same rule as the Fields
+ * sections card: a report without the well keeps the 1.1.1.19 pane.
+ *
+ * Until the author sets them, neither colour picker's declared value is
+ * painted: the chip has no fill (so it does not read as a pressable chip) and
+ * takes the surface tone's muted ink. A picked fill or text colour is used as set.
+ */
+export const STATUS_CHIP_FILL_DEFAULT = "#f5f4f0";
+export const STATUS_CHIP_TEXT_DEFAULT = "#5e5d5a";
+
+export class StatusChipSettings extends FormattingSettingsCard {
+    name = "statusChip";
+    displayName = "Status chip";
+    description = "Shows the Status measure as a chip that cannot be clicked.";
+    visible = false;
+
+    show = new formattingSettings.ToggleSwitch({
+        name: "show",
+        displayName: "Show",
+        value: true,
+    });
+    topLevelSlice = this.show;
+    prefix = new formattingSettings.TextInput({
+        name: "prefix",
+        displayName: "Prefix label",
+        description: "Text before the value, e.g. \"Data to\". Leave empty for the value alone.",
+        placeholder: "",
+        value: "",
+    });
+    textColor = new formattingSettings.ColorPicker({
+        name: "textColor",
+        displayName: "Text colour",
+        value: { value: STATUS_CHIP_TEXT_DEFAULT },
+    });
+    fillColor = new formattingSettings.ColorPicker({
+        name: "fillColor",
+        displayName: "Chip fill",
+        value: { value: STATUS_CHIP_FILL_DEFAULT },
+    });
+    position = new formattingSettings.ItemDropdown({
+        name: "position",
+        displayName: "Position",
+        items: [
+            { displayName: "Start", value: "start" },
+            { displayName: "End", value: "end" },
+        ],
+        value: { displayName: "End", value: "end" },
+    });
+
+    slices: FormattingSettingsSlice[] = [this.prefix, this.textColor, this.fillColor, this.position];
+}
+
 export class VisualFormattingSettingsModel extends FormattingSettingsModel {
     titleSettings = new TitleSettings();
     slicerBarCard = new SlicerBarSettings();
+    statusChip = new StatusChipSettings();
     background = new BackgroundSettings();
     codexTheme = new CodexThemeSettings();
     cardSignature = new CardSignatureSettings();
@@ -322,7 +379,9 @@ export class VisualFormattingSettingsModel extends FormattingSettingsModel {
 
     licence = new LicenceSettings();
 
-    cards = [this.titleSettings, this.slicerBarCard, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
+    // statusChip is hidden (visible=false) unless the Status well is bound,
+    // so the built pane of a report without it is the 1.1.1.19 pane.
+    cards = [this.titleSettings, this.slicerBarCard, this.statusChip, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
 
     /** Simple mode (#1186): the Fields sections card sits right after Slicer Bar. */
     addFieldsCard(card: SectionOverrideCard): void {
