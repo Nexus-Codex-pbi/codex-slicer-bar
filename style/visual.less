@@ -41,6 +41,26 @@
     scrollbar-color: rgba(0, 0, 0, 0.15) transparent;
 }
 
+/* Section layout "One row per section" (#1191): the stack is ONE flex item of
+   the bar row, so Horizontal/Vertical alignment move it as a unit; each
+   section keeps the bar's own row rules (centred items, 6px gap, 25px min). */
+.osb-section-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 4px 0;
+    flex-shrink: 0;
+}
+
+.osb-section-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 25px;
+    flex-shrink: 0;
+}
+
 .osb-slicer-label {
     font-size: 10px;
     font-weight: 600;

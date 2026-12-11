@@ -88,6 +88,10 @@ export class Visual implements IVisual {
 
     // DOM
     private slicerRow: HTMLElement;
+    /** Where the section being rendered appends its label, chips and dropdowns:
+     * the bar row itself, or that section's own row when Section layout is
+     * "One row per section" (#1191). */
+    private sectionHost: HTMLElement;
 
     // Currently open dropdown
     private openDropdownId: string = "";
@@ -230,6 +234,7 @@ export class Visual implements IVisual {
         this.slicerRow = document.createElement("div");
         this.slicerRow.className = "osb-slicer-row";
         this.target.appendChild(this.slicerRow);
+        this.sectionHost = this.slicerRow;
 
         // Corner-bracket card signature (suite kit) — appended last so it
         // overlays the bar; accent-tinted, refreshed per render via
@@ -723,9 +728,40 @@ export class Visual implements IVisual {
             muted: false,
         });
 
-        // Right-justify the bar when fan direction is left
+        // ─── Bar alignment (#1191) ──────────────────────────────────────
+        // Horizontal Auto is the pre-1.1.1.19 rule: right-justify when the
+        // dropdown direction is Fan Left, otherwise left. Since 01b688f (v2
+        // look) the Clear All button's `margin-left:auto` soaked up the free
+        // space, so that justify-content did nothing (#1191 G1); Right and
+        // Centre therefore zero that margin inline, which packs Clear All and
+        // the total beside the sections. Left (and Auto without Fan Left)
+        // leaves the button's stylesheet margin alone: no new inline style.
         const dir = String(s.fanDirection.value.value || "auto");
-        this.slicerRow.style.justifyContent = dir === "left" ? "safe flex-end" : "";
+        const hAlignSet = String(s.barAlignHorizontal?.value?.value || "auto");
+        const hAlign = hAlignSet === "auto" ? (dir === "left" ? "right" : "left") : hAlignSet;
+        this.slicerRow.style.justifyContent = hAlign === "right" ? "safe flex-end"
+            : hAlign === "center" ? "safe center" : "";
+        // Vertical. Top keeps the root exactly as 1.1.1.9 to 1.1.1.18 render it:
+        // update() resets display to "" (block) after the licence check, so the
+        // constructor's flex centring never applied and the bar sits at the top
+        // (#1191 G1, commit 7be53c4). Middle and Bottom turn the flex column
+        // back on and pin the root to the viewport height, so they do not
+        // depend on the host giving the parent a definite height.
+        const vAlign = String(s.barAlignVertical?.value?.value || "top");
+        const viewportHeight = this.lastUpdateOptions?.viewport?.height;
+        if (vAlign !== "top" && viewportHeight > 0) {
+            this.target.style.display = "flex";
+            this.target.style.justifyContent = vAlign === "bottom" ? "safe flex-end" : "safe center";
+            this.target.style.height = `${viewportHeight}px`;
+        } else {
+            this.target.style.justifyContent = "center";
+            this.target.style.height = "100%";
+        }
+        // Section layout: "One row per section" stacks each section on its own
+        // row; the stack is one flex item of the bar, so both alignments move it
+        // as a unit and the rows inside it stay left-aligned (labels line up).
+        // It applies in Fields and Advanced mode alike: both feed this.sections.
+        const stacked = String(s.sectionLayout?.value?.value || "row") === "stacked";
 
         // "Max visible sections" caps how wide the bar gets, but a section it
         // hid could still hold an active selection — a configured default, or
@@ -738,8 +774,21 @@ export class Visual implements IVisual {
         const visibleSections = this.sections.filter((section, index) =>
             index < maxSections || (this.selections.get(section.name)?.size || 0) > 0);
 
+        let stack: HTMLElement | null = null;
+        if (stacked && visibleSections.length > 0) {
+            stack = document.createElement("div");
+            stack.className = "osb-section-stack";
+            this.slicerRow.appendChild(stack);
+        }
+        this.sectionHost = this.slicerRow;
+
         for (const section of visibleSections) {
-            if (sectionCount > 0) {
+            if (stack) {
+                const sectionRow = document.createElement("div");
+                sectionRow.className = "osb-section-row";
+                stack.appendChild(sectionRow);
+                this.sectionHost = sectionRow;
+            } else if (sectionCount > 0) {
                 const sep = document.createElement("span");
                 sep.className = "osb-slicer-sep";
                 this.slicerRow.appendChild(sep);
@@ -757,7 +806,7 @@ export class Visual implements IVisual {
             label.style.fontWeight = this.weightFor(s.labelBold?.value, "400");
             label.style.fontStyle = s.labelItalic?.value ? "italic" : "normal";
             label.style.textDecoration = s.labelUnderline?.value ? "underline" : "none";
-            this.slicerRow.appendChild(label);
+            this.sectionHost.appendChild(label);
 
             // v2 mono count badge (LOOK-05, §1 micro/count token) — one per
             // interactive filter group, dims at zero. Derived entirely from
@@ -772,7 +821,7 @@ export class Visual implements IVisual {
                     ? this.defaultInk(this.resolvedRootSurfaceHex, accentHex) : secondaryInk);
                 countBadge.style.borderColor = hc ? fg : surf.border;
                 countBadge.style.opacity = "1";
-                this.slicerRow.appendChild(countBadge);
+                this.sectionHost.appendChild(countBadge);
             }
 
             if (!section.interactive) {
@@ -783,6 +832,7 @@ export class Visual implements IVisual {
                 this.renderChipsSection(section, s);
             }
         }
+        this.sectionHost = this.slicerRow;
 
         // v2 suite-level Clear All + total-active count (LOOK-05) — right-
         // justified via CSS margin-left:auto, only when at least one
@@ -800,6 +850,7 @@ export class Visual implements IVisual {
             clearAllBtn.dataset.focusKey = "clear-all";
             clearAllBtn.textContent = "✕ " + this.localizationManager.getDisplayName("Clear_All");
             clearAllBtn.style.color = hc ? fg : secondaryInk;
+            if (hAlign !== "left") clearAllBtn.style.marginLeft = "0";
             clearAllBtn.addEventListener("click", (e: MouseEvent) => {
                 e.stopPropagation();
                 for (const clearSection of this.sections) {
@@ -844,7 +895,7 @@ export class Visual implements IVisual {
             staticText.textContent = item.value || item.label;
             staticText.style.color = hc ? fg : this.resolvedLabelColorHex;
             staticText.style.fontSize = s.labelFontSize.value + "px";
-            this.slicerRow.appendChild(staticText);
+            this.sectionHost.appendChild(staticText);
         }
     }
 
@@ -1088,7 +1139,7 @@ export class Visual implements IVisual {
                 }
             });
 
-            this.slicerRow.appendChild(chip);
+            this.sectionHost.appendChild(chip);
         }
 
         if (overflow.length > 0) {
@@ -1102,7 +1153,7 @@ export class Visual implements IVisual {
                     panel.appendChild(items);
                 }
             );
-            this.slicerRow.appendChild(group);
+            this.sectionHost.appendChild(group);
         }
     }
 
@@ -1217,7 +1268,7 @@ export class Visual implements IVisual {
                 panel.appendChild(itemsContainer);
             }
         );
-        this.slicerRow.appendChild(group);
+        this.sectionHost.appendChild(group);
 
         // Show shortLabel (e.g. date range) next to trigger when selected
         if (shortLabelText) {
@@ -1229,7 +1280,7 @@ export class Visual implements IVisual {
             subtitle.style.color = hc ? fg : this.resolvedLabelColorHex;
             subtitle.style.opacity = "1";
             subtitle.style.fontSize = (s.labelFontSize.value - 1) + "px";
-            this.slicerRow.appendChild(subtitle);
+            this.sectionHost.appendChild(subtitle);
         }
     }
 

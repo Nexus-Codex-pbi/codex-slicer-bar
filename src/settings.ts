@@ -167,6 +167,41 @@ export class SlicerBarSettings extends FormattingSettingsCard {
         displayName: "Title inline with bar",
         value: false,
     });
+    // Bar alignment (#1191). Auto keeps the pre-1.1.1.19 rule: left, or right
+    // when Dropdown direction is Fan Left.
+    barAlignHorizontal = new formattingSettings.ItemDropdown({
+        name: "barAlignHorizontal",
+        displayName: "Horizontal alignment",
+        items: [
+            { displayName: "Auto", value: "auto" },
+            { displayName: "Left", value: "left" },
+            { displayName: "Centre", value: "center" },
+            { displayName: "Right", value: "right" },
+        ],
+        value: { displayName: "Auto", value: "auto" },
+    });
+    // Default Top: 1.1.1.9 to 1.1.1.18 render the bar at the top of the tile
+    // (measured #1191 G1), so Top keeps every saved report where it is.
+    barAlignVertical = new formattingSettings.ItemDropdown({
+        name: "barAlignVertical",
+        displayName: "Vertical alignment",
+        items: [
+            { displayName: "Top", value: "top" },
+            { displayName: "Middle", value: "middle" },
+            { displayName: "Bottom", value: "bottom" },
+        ],
+        value: { displayName: "Top", value: "top" },
+    });
+    // One row (default) = every section on the bar's single row, as before.
+    sectionLayout = new formattingSettings.ItemDropdown({
+        name: "sectionLayout",
+        displayName: "Section layout",
+        items: [
+            { displayName: "One row", value: "row" },
+            { displayName: "One row per section", value: "stacked" },
+        ],
+        value: { displayName: "One row", value: "row" },
+    });
 
     slices: FormattingSettingsSlice[] = [
         this.labelColor,
@@ -181,6 +216,9 @@ export class SlicerBarSettings extends FormattingSettingsCard {
         this.maxVisibleSections,
         this.fanDirection,
         this.titleInline,
+        this.barAlignHorizontal,
+        this.barAlignVertical,
+        this.sectionLayout,
     ];
 }
 

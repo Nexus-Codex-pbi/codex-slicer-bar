@@ -282,6 +282,36 @@
             "bool": true
           },
           "displayName": "Title inline with bar"
+        },
+        "barAlignHorizontal": {
+          "type": {
+            "enumeration": [
+              { "displayName": "Auto", "value": "auto" },
+              { "displayName": "Left", "value": "left" },
+              { "displayName": "Centre", "value": "center" },
+              { "displayName": "Right", "value": "right" }
+            ]
+          },
+          "displayName": "Horizontal alignment"
+        },
+        "barAlignVertical": {
+          "type": {
+            "enumeration": [
+              { "displayName": "Top", "value": "top" },
+              { "displayName": "Middle", "value": "middle" },
+              { "displayName": "Bottom", "value": "bottom" }
+            ]
+          },
+          "displayName": "Vertical alignment"
+        },
+        "sectionLayout": {
+          "type": {
+            "enumeration": [
+              { "displayName": "One row", "value": "row" },
+              { "displayName": "One row per section", "value": "stacked" }
+            ]
+          },
+          "displayName": "Section layout"
         }
       },
       "displayName": "Slicer Bar"

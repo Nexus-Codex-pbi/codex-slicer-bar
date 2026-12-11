@@ -131,4 +131,4 @@ function createVisual(pkgPath, { width = 900, height = 60 } = {}) {
     return api;
 }
 
-module.exports = { createVisual, dataView, readPackage };
+module.exports = { createVisual, dataView, column, readPackage };
