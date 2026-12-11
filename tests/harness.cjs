@@ -47,7 +47,10 @@ function dataView(spec) {
     return {
         metadata: { columns: sources, objects: spec.objects || {} },
         categorical: {
-            categories: spec.categories.map((c, i) => ({ source: sources[i], values: c.values.slice() })),
+            // Per-row objects (c.rowObjects) are where Desktop saves a swatch picked on a
+            // dataViewWildcard slice (#1190); absent, the category is as before.
+            categories: spec.categories.map((c, i) => Object.assign({ source: sources[i], values: c.values.slice() },
+                c.rowObjects ? { objects: c.rowObjects.slice() } : {})),
             // Optional measure columns (e.g. the relateBy well): { roles, displayName, queryName, values }.
             values: Object.assign((spec.values || []).map(m => ({ source: column(m), values: m.values.slice() })), { grouped: () => [] }),
         },

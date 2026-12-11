@@ -14,8 +14,8 @@ import ISelectionManager = powerbi.extensibility.ISelectionManager;
 import ITooltipService = powerbi.extensibility.ITooltipService;
 import VisualTooltipDataItem = powerbi.extensibility.VisualTooltipDataItem;
 import IFilter = powerbi.IFilter;
+import DataView = powerbi.DataView;
 
-import { dataViewWildcard } from "powerbi-visuals-utils-dataviewutils";
 import { ColorHelper } from "powerbi-visuals-utils-colorutils";
 
 import { VisualFormattingSettingsModel, SectionOverrideCard, textAlignFor } from "./settings";
@@ -312,9 +312,20 @@ export class Visual implements IVisual {
             // ColorHelper.getColorForMeasure(dataView.metadata.objects, ...)
             // path, falling back to the static format-pane value otherwise.
             const chipFmt = this.formattingSettings.slicerBarCard;
-            chipFmt.chipColor.selector = dataViewWildcard.createDataViewWildcardSelector(
-                dataViewWildcard.DataViewWildcardMatchingOption.InstancesAndTotals
-            );
+            // #1190 (Neil 2026-12-11, "switch back to the blue"): chipColor and
+            // chipTextColor are WHOLE-VISUAL colours, so they carry NO selector.
+            // From 9bb187b / 2df76ef (2026-07-09) to 1.1.1.17 they carried a
+            // dataViewWildcard selector, and Desktop then saved a picked constant
+            // ONLY as per-row objects (categories[0].objects[i]); metadata.objects
+            // stayed empty, so populate and the render both read the default cyan.
+            // Without a selector a new pick persists in metadata.objects (pane and
+            // render agree; a rule still resolves through getColorForMeasure). A
+            // report saved under the old wildcard path is read back by
+            // adoptWildcardSavedColour(): the same colour on every row is the
+            // author's constant (Variance Waterfall 1.0.0.23 rule).
+            this.adoptWildcardSavedColour(dv, chipFmt.chipColor, "chipColor");
+            this.adoptWildcardSavedColour(dv, chipFmt.chipTextColor, "chipTextColor");
+            chipFmt.chipColor.selector = undefined;
             chipFmt.chipColor.altConstantSelector = undefined;
             this.chipColorHelper = new ColorHelper(
                 this.host.colorPalette,
@@ -334,9 +345,7 @@ export class Visual implements IVisual {
             // resolved once per update via dataView.metadata.objects.
             // Applies to the chip LABEL text only — the selection-state
             // fill/border chrome is untouched (T-14-05).
-            chipFmt.chipTextColor.selector = dataViewWildcard.createDataViewWildcardSelector(
-                dataViewWildcard.DataViewWildcardMatchingOption.InstancesAndTotals
-            );
+            chipFmt.chipTextColor.selector = undefined; // #1190: whole-visual, no selector (see chipColor above)
             chipFmt.chipTextColor.altConstantSelector = undefined;
             this.chipTextColorHelper = new ColorHelper(
                 this.host.colorPalette,
@@ -351,7 +360,8 @@ export class Visual implements IVisual {
             // and getColorForMeasure both read, so its slicerBar.chipTextColor
             // entry exists if and only if the author persisted one.
             const chipTextObject = (dv.metadata?.objects as any)?.slicerBar?.chipTextColor;
-            this.chipTextColorAuthored = chipTextObject !== undefined && chipTextObject !== null;
+            this.chipTextColorAuthored = (chipTextObject !== undefined && chipTextObject !== null)
+                || this.wildcardSaved.has("chipTextColor");
             this.labelColorAuthored = (dv.metadata?.objects as any)?.slicerBar?.labelColor != null;
             this.titleColorAuthored = (dv.metadata?.objects as any)?.titleSettings?.titleColor != null;
 
@@ -861,6 +871,35 @@ export class Visual implements IVisual {
      * fall back to contrastInk() against that same surface. An ink the AUTHOR
      * set is returned unchanged either way — legible or not, it is theirs.
      */
+    /** #1190: properties whose value this update took from a wildcard per-row save. */
+    private wildcardSaved = new Set<string>();
+    /**
+     * #1190: Desktop saved a constant picked on a dataViewWildcard slice (the
+     * wiring up to 1.1.1.17) ONLY as per-row objects. When metadata.objects has
+     * no value for `prop` and EVERY row of the first category carries the same
+     * slicerBar.<prop> colour, that colour is the author's constant: it becomes
+     * the slice value, so the render and the pane both show it. Rows that
+     * disagree are a rule's per-row output and are left alone. No per-row save
+     * at all (every report the control covers) leaves the slice untouched.
+     */
+    private adoptWildcardSavedColour(dv: DataView, slice: { value: { value: string } }, prop: string): void {
+        if (prop === "chipColor") this.wildcardSaved.clear();
+        const saved = (dv.metadata?.objects as any)?.slicerBar?.[prop];
+        if (saved !== undefined && saved !== null) return;
+        const cat = dv.categorical?.categories?.[0];
+        const rows = cat?.objects;
+        if (!rows || !cat.values || cat.values.length === 0) return;
+        let common = "";
+        for (let i = 0; i < cat.values.length; i++) {
+            const c = (rows[i] as any)?.slicerBar?.[prop]?.solid?.color;
+            if (typeof c !== "string" || !c) return;
+            if (common && c.toLowerCase() !== common.toLowerCase()) return;
+            common = c;
+        }
+        slice.value = { value: common };
+        this.wildcardSaved.add(prop);
+    }
+
     private legibleChipInk(surfaceHex: string): string {
         const ink = String(this.resolvedChipTextColorHex ?? "");
         // #819 rule 3 — an fx-resolved ink is DATA: a conditional-formatting
