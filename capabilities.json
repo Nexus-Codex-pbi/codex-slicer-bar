@@ -53,6 +53,12 @@
       "name": "defaultValue",
       "description": "Label of the item to auto-select on load. Use a measure per page for dynamic defaults.",
       "kind": "Grouping"
+    },
+    {
+      "displayName": "Relate by (measure)",
+      "name": "relateBy",
+      "description": "Optional, Fields mode only. A measure from the table that links your Fields columns (for example a fact table's count or sum). Use it when the columns come from tables that are only connected through that table: each section then lists the values that have data for this measure.",
+      "kind": "Measure"
     }
   ],
   "objects": {
@@ -609,6 +615,9 @@
           },
           "defaultValue": {
             "max": 1
+          },
+          "relateBy": {
+            "max": 1
           }
         }
       ],
@@ -666,6 +675,15 @@
               "count": 30000
             }
           }
+        },
+        "values": {
+          "select": [
+            {
+              "bind": {
+                "to": "relateBy"
+              }
+            }
+          ]
         }
       }
     }

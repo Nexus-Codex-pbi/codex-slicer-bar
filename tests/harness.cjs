@@ -48,7 +48,8 @@ function dataView(spec) {
         metadata: { columns: sources, objects: spec.objects || {} },
         categorical: {
             categories: spec.categories.map((c, i) => ({ source: sources[i], values: c.values.slice() })),
-            values: Object.assign([], { grouped: () => [] }),
+            // Optional measure columns (e.g. the relateBy well): { roles, displayName, queryName, values }.
+            values: Object.assign((spec.values || []).map(m => ({ source: column(m), values: m.values.slice() })), { grouped: () => [] }),
         },
     };
 }

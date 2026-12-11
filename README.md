@@ -4,7 +4,7 @@
 Data-driven slicer bar with configurable sections. Each section renders as chips or dropdown with single or multi-select, driven by a bridge table. Supports horizontal and vertical fan-out directions.
 
 ## Two ways to bind data
-- **Simple mode (Fields well).** Drop one or more columns into **Fields**. Each column becomes its own section, its items are that column's distinct values (sorted ascending), and selecting items filters that column directly. Set each section's display mode (Auto/Chips/Dropdown), selection mode (Single/Multi) and default value in the format pane under **Fields sections**; the section names come from the field names. No configuration table and no `Table.Column` text are needed.
+- **Simple mode (Fields well).** Drop one or more columns into **Fields**. Each column becomes its own section, its items are that column's distinct values in the model's order (a column's **Sort by column** is respected, because Power BI sends the values in that order), and selecting items filters that column directly. Set each section's display mode (Auto/Chips/Dropdown), selection mode (Single/Multi) and default value in the format pane under **Fields sections**; the section names come from the field names. No configuration table and no `Table.Column` text are needed.
 - **Advanced mode (driven by a configuration table).** The eight wells below (Category, Label, Value, Sort order, Display mode, Selection mode, Short label, Default value). Reports built this way behave exactly as before.
 - **Rule when both are bound:** if Category or Label is bound, the visual uses Advanced mode and ignores Fields. The **Fields sections** card says so and is disabled. Remove Category and Label to use Fields.
 
@@ -29,6 +29,7 @@ Data-driven slicer bar with configurable sections. Each section renders as chips
 | Role | Display Name | Kind | Required? | Data Type | Description |
 |------|--------------|------|-----------|-----------|-------------|
 | fields | Fields | Grouping | No (any number) | Any column | Simple mode: each column becomes a section of its own values and filters that column directly. Ignored when Category or Label is bound. |
+| relateBy | Relate by (measure) | Measure | No (max 1) | Measure | Simple mode, optional: a measure from the table that links the Fields columns (for example a fact table's count). Each section then lists the values that have data for that measure. Use it when Fields columns come from tables that are only connected through that table. |
 | category | Category | Grouping | No (max 1) | Text or Grouping | Section grouping — each distinct value creates a slicer section |
 | label | Label | Grouping | No (max 1) | Text or Grouping | Display text for each item within a section |
 | value | Value | Grouping | No (max 1) | Text or Grouping | Optional filter-target override as Table.Column (e.g. DimDate.Period). Otherwise the bound label/category column supplies the target. |
@@ -95,6 +96,7 @@ Shown when the Fields well is bound, with one group per field, named after the f
 - Each Advanced-mode data role accepts only one field.
 - **Sync slicers is not supported.** Power BI disables sync slicers for a custom slicer bound to more than one field ([Microsoft Learn, enable sync slicers: considerations and limitations](https://learn.microsoft.com/power-bi/developer/visuals/enable-sync-slicers#considerations-and-limitations)).
 - Simple mode reads all Fields columns in one query, which returns their combinations. The visual reads at most 30,000 rows, so columns whose combinations exceed that can show an incomplete list of values.
+- With two or more Fields columns from different tables, Power BI returns only the value combinations that exist in a table related to both (measured in Desktop, #1186). A value with no rows in that table, for example a period with no data yet, does not appear in multi-field mode, while a single Fields column lists it.
 - Selecting every item in a section applies no filter for that section, so a section with a single value cannot filter.
 - The Value role must be a column that can be used in a filter (typically a table.column reference).
 - The Display Mode and Selection Mode roles, if bound, must be text fields with the expected values.

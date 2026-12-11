@@ -302,12 +302,60 @@ function readSectionOverride(source: powerbi.DataViewMetadataColumn): { displayM
     };
 }
 
-function compareRaw(a: powerbi.PrimitiveValue, b: powerbi.PrimitiveValue): number {
-    const blankA = a === null || a === undefined, blankB = b === null || b === undefined;
-    if (blankA || blankB) return blankA === blankB ? 0 : blankA ? 1 : -1;
-    const ka = a instanceof Date ? a.getTime() : a, kb = b instanceof Date ? b.getTime() : b;
-    if (typeof ka === "number" && typeof kb === "number") return ka - kb;
-    return String(ka).localeCompare(String(kb), undefined, { numeric: true });
+function rawKey(raw: powerbi.PrimitiveValue): string {
+    return JSON.stringify(raw instanceof Date ? raw.toISOString() : raw ?? null);
+}
+
+/**
+ * Distinct values of Fields column `k`, in the order the host delivered them.
+ *
+ * Power BI sends the rows sorted by each column's sort-by column, in well order
+ * (measured in Desktop 2.160, #1186: Period[Period] sorted by Period[Sort] arrives
+ * Yesterday, This week, ..., Custom; rows of two columns arrive grouped by the
+ * first, the second sorted inside each group). A custom visual cannot see the
+ * sort-by column, so arrival order is the only carrier of it.
+ *
+ * Column 0: first-seen order. Column k > 0: rows are grouped by the values of
+ * columns 0..k-1, and each group lists its own values of column k in order.
+ * Those within-group orders are merged into one: a topological sort of the
+ * "a before b" pairs, ties broken by first-seen. If the pairs conflict (a cycle)
+ * the column falls back to first-seen order.
+ */
+export function arrivalOrder(columns: powerbi.PrimitiveValue[][], k: number): powerbi.PrimitiveValue[] {
+    const col = columns[k] || [];
+    const index = new Map<string, number>();
+    const raws: powerbi.PrimitiveValue[] = [];
+    for (const raw of col) {
+        const key = rawKey(raw);
+        if (!index.has(key)) { index.set(key, raws.length); raws.push(raw); }
+    }
+    if (k === 0 || raws.length < 2) return raws;
+
+    const n = raws.length;
+    const after: Set<number>[] = raws.map(() => new Set<number>());
+    const indegree = new Array<number>(n).fill(0);
+    const lastInGroup = new Map<string, number>();
+    for (let r = 0; r < col.length; r++) {
+        const group = JSON.stringify(columns.slice(0, k).map(c => rawKey(c[r])));
+        const cur = index.get(rawKey(col[r]))!;
+        const prev = lastInGroup.get(group);
+        if (prev !== undefined && prev !== cur && !after[prev].has(cur)) {
+            after[prev].add(cur);
+            indegree[cur]++;
+        }
+        lastInGroup.set(group, cur);
+    }
+    const out: number[] = [];
+    const done = new Array<boolean>(n).fill(false);
+    for (let step = 0; step < n; step++) {
+        let pick = -1;
+        for (let i = 0; i < n; i++) if (!done[i] && indegree[i] === 0) { pick = i; break; }
+        if (pick < 0) return raws;          // cycle: conflicting orders, keep first-seen
+        done[pick] = true;
+        out.push(pick);
+        for (const j of after[pick]) indegree[j]--;
+    }
+    return out.map(i => raws[i]);
 }
 
 export interface FieldColumnInfo {
@@ -339,24 +387,19 @@ export function describeFieldsWell(dataView: DataView): { advanced: boolean; fie
 
 /**
  * One section per column in the Fields well. Items are the column's distinct
- * values, sorted ascending; the filter target is the column itself (source.expr,
+ * values in host arrival order (see arrivalOrder: this carries the model's
+ * sort-by column); the filter target is the column itself (source.expr,
  * then queryName), so a selection filters that column directly. Per-section
  * display mode, selection mode and default come from the sectionOverride
  * object persisted against the column (format pane, selector = column queryName).
  */
 function parseFieldsWell(dataView: DataView, locale?: string): SlicerSection[] {
     const sections: SlicerSection[] = [];
-    describeFieldsWell(dataView).fields.forEach(({ column, name, queryName, override }, fieldIndex) => {
-        const seen = new Set<string>();
-        const raws: powerbi.PrimitiveValue[] = [];
-        for (const raw of column.values || []) {
-            const key = JSON.stringify(raw instanceof Date ? raw.toISOString() : raw ?? null);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            raws.push(raw);
-        }
+    const fields = describeFieldsWell(dataView).fields;
+    const columns = fields.map(f => (f.column.values || []) as powerbi.PrimitiveValue[]);
+    fields.forEach(({ column, name, queryName, override }, fieldIndex) => {
+        const raws = arrivalOrder(columns, fieldIndex);
         if (raws.length === 0) return;
-        raws.sort(compareRaw);
 
         const items: SlicerItem[] = raws.map((raw, rank) => ({
             label: raw === null || raw === undefined ? "(Blank)"
