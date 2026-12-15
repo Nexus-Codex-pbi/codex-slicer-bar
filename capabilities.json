@@ -430,6 +430,12 @@
     },
     "sectionOverride": {
       "properties": {
+        "advancedNote": {
+          "displayName": "Why these settings are off",
+          "type": {
+            "text": true
+          }
+        },
         "displayMode": {
           "type": {
             "enumeration": [

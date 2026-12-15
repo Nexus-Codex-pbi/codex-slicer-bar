@@ -230,6 +230,13 @@ export const FIELDS_MODE_RULE =
 export const FIELDS_IGNORED_REASON =
     "Advanced mode is on because Category or Label is bound, so Fields is ignored. Remove Category and Label to use Fields.";
 
+/** 1.1.1.23: shown up front (not only in the hover tooltip) when Advanced mode
+ *  makes Fields settings inert. Neil 2026-12-15: Period in Fields AND in
+ *  Category greyed every Fields group and he read it as a frozen pane. */
+export const FIELDS_ADVANCED_NOTE =
+    "Advanced mode: Category or Label is in use, so these Fields settings don't apply. Remove Category and Label to use them.";
+export const FIELDS_IGNORED_HINT = "Fields ignored: Category/Label in use";
+
 export interface FieldSectionPane {
     name: string;
     queryName: string;
@@ -254,6 +261,26 @@ export class SectionOverrideCard extends formattingSettings.CompositeCard {
 
     constructor(sections: FieldSectionPane[], ignored: boolean, globalSelection: string) {
         super();
+        if (ignored) {
+            // Advanced mode: no per-field groups at all, so nothing in the pane
+            // looks editable and nothing is written. One disabled group carries
+            // the reason as visible text (a TextInput on the advancedNote text
+            // property, which nothing reads). Saved per-field values are left
+            // exactly as persisted and apply again once Category/Label go.
+            this.groups = [new formattingSettings.Group({
+                name: "advancedMode",
+                displayName: "Advanced mode is on",
+                disabled: true,
+                disabledReason: FIELDS_IGNORED_REASON,
+                slices: [new formattingSettings.TextInput({
+                    name: "advancedNote",
+                    displayName: "Why these settings are off",
+                    placeholder: "",
+                    value: FIELDS_ADVANCED_NOTE,
+                })],
+            })];
+            return;
+        }
         this.groups = sections.map((section, i) => {
             const selector = { metadata: section.queryName };
             const displayItems = [

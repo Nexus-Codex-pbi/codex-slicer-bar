@@ -18,7 +18,7 @@ import DataView = powerbi.DataView;
 
 import { ColorHelper } from "powerbi-visuals-utils-colorutils";
 
-import { VisualFormattingSettingsModel, SectionOverrideCard, textAlignFor, LOGO_HEIGHT_MIN, LOGO_HEIGHT_MAX, LOGO_HEIGHT_DEFAULT } from "./settings";
+import { VisualFormattingSettingsModel, SectionOverrideCard, FIELDS_IGNORED_HINT, FIELDS_ADVANCED_NOTE, textAlignFor, LOGO_HEIGHT_MIN, LOGO_HEIGHT_MAX, LOGO_HEIGHT_DEFAULT } from "./settings";
 import { safeLogoSrc, logoSlotFor, LogoSlot } from "./logo";
 import { toRgba, compositeOver, contrastInk, contrastRatio, mutedInk } from "./shared/colorHelpers";
 import { parseDataView, describeFieldsWell, parseStatus, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
@@ -206,6 +206,9 @@ export class Visual implements IVisual {
     // Logo header row (v1.1.1.21): built on first use and attached only while a
     // valid logo is shown, so a report with Show logo off keeps the 1.1.1.20 DOM.
     private headerEl: HTMLElement | null = null;
+    // 1.1.1.23: Fields bound but ignored (Category/Label in use) while the
+    // report is being edited. Never true in reading view.
+    private fieldsIgnoredHint = false;
     private logoEl: HTMLImageElement | null = null;
     // Corner-bracket card signature (suite kit) — accent-tinted overlay on the
     // full-tile root, painted above the bar. pointer-events:none.
@@ -336,6 +339,7 @@ export class Visual implements IVisual {
 
         if (!options?.dataViews?.[0]) {
             this.statusText = null;
+            this.fieldsIgnoredHint = false;
             this.resetData();
             this.renderSlicerBar(options.viewport.width);
             this.events.renderingFinished(options);
@@ -438,6 +442,9 @@ export class Visual implements IVisual {
             // Simple mode pane (#1186): per-section settings appear only when
             // the Fields well is bound, so a report without it keeps its pane.
             const fieldsWell = describeFieldsWell(dv);
+            // ViewMode: 0 View, 1 Edit, 2 InFocusEdit (visuals-api.d.ts).
+            const editing = options.viewMode === 1 || options.viewMode === 2;
+            this.fieldsIgnoredHint = editing && fieldsWell.advanced && fieldsWell.fields.length > 0;
             if (fieldsWell.fields.length) {
                 this.formattingSettings.addFieldsCard(new SectionOverrideCard(
                     fieldsWell.fields.map(f => ({ name: f.name, queryName: f.queryName, ...f.override })),
@@ -957,6 +964,17 @@ export class Visual implements IVisual {
             error.textContent = "Filter could not be applied.";
             error.style.color = hc ? fg : contrastInk(this.resolvedRootSurfaceHex, "#000000", "#ffffff");
             this.slicerRow.appendChild(error);
+        }
+        if (this.fieldsIgnoredHint) {
+            // Edit mode only: Fields and Category/Label are both bound, so the
+            // Fields well is ignored. Not focusable, no listeners.
+            const hint = document.createElement("span");
+            hint.className = "osb-fields-ignored";
+            hint.setAttribute("role", "note");
+            hint.title = FIELDS_ADVANCED_NOTE;
+            hint.textContent = FIELDS_IGNORED_HINT;
+            hint.style.color = hc ? fg : secondaryInk;
+            this.slicerRow.appendChild(hint);
         }
         if (focusKey) {
             Array.from(this.target.querySelectorAll<HTMLElement>("[data-focus-key]"))
