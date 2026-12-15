@@ -182,8 +182,14 @@ if (base) {
         check(`empty well, DOM and pane identical to base: ${name}`, () => {
             const a = createVisual(base).update(spec), b = createVisual(pkg).update(spec);
             assert.strictEqual(b.snapshot(), a.snapshot(), "dom");
-            // 1.1.1.21 adds the Logo card to every pane; the rest must not move.
-            const noLogo = v => { const m = JSON.parse(v.pane()); m.cards = m.cards.filter(c => !JSON.stringify(c).includes('"objectName":"logo"')); return JSON.stringify(m); };
+            // 1.1.1.21 adds the Logo card to every pane, and 1.1.1.22 suffixes the
+            // repeated Fields-section slice uids (-1, -2; tests/pane_uids.cjs); the
+            // rest must not move.
+            const noLogo = v => {
+                const m = JSON.parse(v.pane());
+                m.cards = m.cards.filter(c => !JSON.stringify(c).includes('"objectName":"logo"'));
+                return JSON.stringify(m).replace(/"(sectionOverride-(?:displayMode|selectionMode|defaultValue))-\d+"/g, '"$1"');
+            };
             assert.strictEqual(noLogo(b), noLogo(a), "pane minus Logo card");
         });
     }

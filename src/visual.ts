@@ -64,6 +64,44 @@ interface BasicFilter extends IFilter {
     filterType: number;
 }
 
+/**
+ * Every uid in the format pane model must be unique (formatting-model-api.d.ts:
+ * "A unique Identifier"). formattingmodel 6.0.4 only de-duplicates slice uids
+ * WITHIN a group, so the Fields sections card (one group per bound field, each
+ * with displayMode / selectionMode / defaultValue) handed the pane the same
+ * three uids once per field from 1.1.1.15 to 1.1.1.21; suspected cause of the
+ * Desktop pane freeze (Neil 2026-12-15). A repeat gets the util's own suffix
+ * style (-1, -2, ...); the first keeps its uid, and descriptors/selectors are
+ * untouched, so saved values still bind per field. tests/pane_uids.cjs guards it.
+ */
+function uniqueSliceUids(model: powerbi.visuals.FormattingModel): powerbi.visuals.FormattingModel {
+    const seen = new Map<string, number>();
+    const claim = (o: { uid?: string } | undefined) => {
+        if (!o || typeof o.uid !== "string") return;
+        const n = seen.get(o.uid);
+        if (n === undefined) { seen.set(o.uid, 0); return; }
+        let k = n + 1;
+        while (seen.has(`${o.uid}-${k}`)) k++;
+        seen.set(o.uid, k);
+        o.uid = `${o.uid}-${k}`;
+        seen.set(o.uid, 0);
+    };
+    for (const card of model.cards as any[]) {
+        claim(card);
+        claim(card.topLevelToggle);
+        for (const group of card.groups || []) {
+            claim(group);
+            claim(group.topLevelToggle);
+            for (const slice of group.slices || []) claim(slice);
+            for (const item of group.container?.containerItems || []) {
+                claim(item);
+                for (const slice of item.slices || []) claim(slice);
+            }
+        }
+    }
+    return model;
+}
+
 export class Visual implements IVisual {
     private static instanceCount = 0;
     private instanceId = ++Visual.instanceCount;
@@ -533,7 +571,7 @@ export class Visual implements IVisual {
 
     public getFormattingModel(): powerbi.visuals.FormattingModel {
         this.formattingSettings.codexTheme.reveal();
-        return this.formattingSettingsService.buildFormattingModel(this.formattingSettings);
+        return uniqueSliceUids(this.formattingSettingsService.buildFormattingModel(this.formattingSettings));
     }
 
     private resetData(): void {

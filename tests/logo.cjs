@@ -85,6 +85,14 @@ check("base64 pasted with line breaks: whitespace dropped from the payload", () 
     const v = createVisual(pkg).update(twoFields({ logo: logo({ image: "  " + wrapped + "  " }) }));
     assert.strictEqual(img(v).getAttribute("src"), SVG_B64);
 });
+check("200,000-char cap: a value of exactly 200,000 draws, 200,001 does not", () => {
+    const head = "data:image/svg+xml;base64,";
+    const at = len => head + "A".repeat(len - head.length);
+    const v1 = createVisual(pkg).update(twoFields({ logo: logo({ image: at(200000) }) }));
+    assert.ok(img(v1), "200,000 not drawn");
+    const v2 = createVisual(pkg).update(twoFields({ logo: logo({ image: at(200001) }) }));
+    assert.strictEqual(img(v2), null, "200,001 drawn");
+});
 check("Show logo off with a valid image: no img, no header", () => {
     const v = createVisual(pkg).update(twoFields({ logo: logo({ show: false }) }));
     assert.strictEqual(img(v), null);

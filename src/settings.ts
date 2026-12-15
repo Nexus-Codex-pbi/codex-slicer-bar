@@ -388,7 +388,7 @@ export class LogoSettings extends FormattingSettingsCard {
     image = new formattingSettings.TextInput({
         name: "image",
         displayName: "Logo image",
-        description: "Paste a data URI (data:image/svg+xml, data:image/png or data:image/jpeg). Keep it under 100 KB; SVG is preferred. Web links are not loaded.",
+        description: "Paste a data URI (data:image/svg+xml, data:image/png or data:image/jpeg). Keep it under 100 KB; SVG is preferred. Values over 200,000 characters are not drawn. Web links are not loaded.",
         placeholder: "data:image/svg+xml;base64,…",
         value: "",
     });

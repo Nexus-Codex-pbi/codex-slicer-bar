@@ -7,8 +7,9 @@
 // returns null and nothing is drawn. An SVG drawn through <img> cannot run
 // script or fetch anything (browsers load SVG-as-image in secure static mode).
 
-/** Hard ceiling on what is drawn at all; the pane recommends ≤100 KB. */
-export const LOGO_MAX_CHARS = 2_000_000;
+/** Hard ceiling on what is drawn at all (about 150 KB of image as base64);
+ *  the pane recommends ≤100 KB. Longer values draw nothing. */
+export const LOGO_MAX_CHARS = 200_000;
 
 const BASE64 = /^data:image\/(svg\+xml|png|jpeg|jpg)(;[a-z0-9-]+=[a-z0-9._-]+)*;base64,[A-Za-z0-9+/]+={0,2}$/i;
 // SVG may also be written out (URL-encoded or plain UTF-8). No base64 marker.
