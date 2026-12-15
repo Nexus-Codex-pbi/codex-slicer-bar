@@ -18,7 +18,8 @@ import DataView = powerbi.DataView;
 
 import { ColorHelper } from "powerbi-visuals-utils-colorutils";
 
-import { VisualFormattingSettingsModel, SectionOverrideCard, textAlignFor } from "./settings";
+import { VisualFormattingSettingsModel, SectionOverrideCard, textAlignFor, LOGO_HEIGHT_MIN, LOGO_HEIGHT_MAX, LOGO_HEIGHT_DEFAULT } from "./settings";
+import { safeLogoSrc, logoSlotFor, LogoSlot } from "./logo";
 import { toRgba, compositeOver, contrastInk, contrastRatio, mutedInk } from "./shared/colorHelpers";
 import { parseDataView, describeFieldsWell, parseStatus, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
 import { Theme, accentToken, bandColor } from "./shared/bandEngine";
@@ -164,6 +165,10 @@ export class Visual implements IVisual {
     // v2 standard) — persistent div above the slicer row, hidden unless
     // showTitle && titleText (render-nothing default, D-06).
     private titleEl: HTMLElement;
+    // Logo header row (v1.1.1.21): built on first use and attached only while a
+    // valid logo is shown, so a report with Show logo off keeps the 1.1.1.20 DOM.
+    private headerEl: HTMLElement | null = null;
+    private logoEl: HTMLImageElement | null = null;
     // Corner-bracket card signature (suite kit) — accent-tinted overlay on the
     // full-tile root, painted above the bar. pointer-events:none.
     private cornerSignature: CardSignatureHandle | null = null;
@@ -375,6 +380,8 @@ export class Visual implements IVisual {
                 || this.wildcardSaved.has("chipTextColor");
             this.labelColorAuthored = (dv.metadata?.objects as any)?.slicerBar?.labelColor != null;
             this.titleColorAuthored = (dv.metadata?.objects as any)?.titleSettings?.titleColor != null;
+            // Height (px) is only meaningful with Auto height off.
+            this.formattingSettings.logo.height.visible = !this.formattingSettings.logo.autoHeight.value;
 
             const parsed = parseDataView(dv, this.host.locale);
 
@@ -674,6 +681,8 @@ export class Visual implements IVisual {
             this.titleEl.style.display = "none";
         }
 
+        this.renderLogoHeader(showTitle && !titleInline);
+
         // Fill-tile background (D-05): the bar band was painted before, leaving
         // the host tile visible above/below the bar = "multiple backgrounds".
         // Paint the full-height ROOT instead and keep the bar row transparent,
@@ -924,6 +933,90 @@ export class Visual implements IVisual {
      *  listeners, never in this.sections — clicks and keys select nothing and
      *  Clear all cannot remove it. Right-click bubbles to the root's context
      *  menu handler like every other bar element (1180.2.5). */
+    /**
+     * Logo slot (v1.1.1.21). A header row above the bar with three slots (Left,
+     * Centre, Right). When the title is shown above the bar it moves into the
+     * slot named by its own Alignment; if that is the logo's slot the logo comes
+     * first, then the title (navbar order). An inline title stays in the bar.
+     *
+     * Show logo off, or no valid image: the header is detached and the title is
+     * back where 1.1.1.20 puts it, so the DOM is unchanged.
+     *
+     * Policy 1180.2.5 (context menu): the header is a descendant of this.target,
+     * so a right-click on the logo or header bubbles to the target's
+     * contextmenu listener (selectionManager.showContextMenu). Do not stop
+     * propagation on these elements. tests/logo.cjs asserts it.
+     */
+    private renderLogoHeader(titleAbove: boolean): void {
+        const card = this.formattingSettings.logo;
+        const src = card?.show?.value ? safeLogoSrc(card.image?.value) : null;
+
+        // Restore the title to its 1.1.1.20 place before deciding anything. (A
+        // shown, above-bar title was already put back by the title block, which
+        // also reset its padding and width; min-width is ours alone.)
+        this.titleEl.style.minWidth = "";
+        if (this.headerEl && this.headerEl.contains(this.titleEl)) {
+            this.target.insertBefore(this.titleEl, this.slicerRow);
+            this.titleEl.style.padding = "4px 12px 2px";
+            this.titleEl.style.width = "";
+        }
+        if (!src) {
+            if (this.headerEl?.parentElement) this.headerEl.parentElement.removeChild(this.headerEl);
+            if (this.logoEl) this.logoEl.removeAttribute("src");
+            return;
+        }
+
+        if (!this.headerEl) {
+            this.headerEl = document.createElement("div");
+            this.headerEl.className = "osb-slicer-header";
+            for (const slot of ["left", "center", "right"] as LogoSlot[]) {
+                const el = document.createElement("div");
+                el.className = `osb-header-slot osb-header-slot-${slot}`;
+                el.dataset.slot = slot;
+                this.headerEl.appendChild(el);
+            }
+            this.logoEl = document.createElement("img");
+            this.logoEl.className = "osb-slicer-logo";
+            this.logoEl.alt = "Logo";
+            this.logoEl.draggable = false;
+        }
+        const slotEl = (slot: LogoSlot) => this.headerEl.querySelector(`[data-slot="${slot}"]`) as HTMLElement;
+        const logoSlot = logoSlotFor(card.position?.value?.value);
+        const titleFmt = this.formattingSettings.titleSettings;
+        const titleSlot = logoSlotFor(textAlignFor(titleFmt?.titleAlign?.value as string));
+        const gap = Math.max(0, Math.min(32, Number(card.gap?.value ?? 8)));
+
+        let heightPx: number;
+        if (card.autoHeight?.value === false) {
+            const h = Number(card.height?.value);
+            heightPx = Number.isFinite(h) ? Math.max(LOGO_HEIGHT_MIN, Math.min(LOGO_HEIGHT_MAX, Math.round(h))) : LOGO_HEIGHT_DEFAULT;
+        } else {
+            // Auto: the title's line height (font size x 1.5) when it shares the row, else 24 px.
+            const fs = Number(titleFmt?.titleFontSize?.value ?? 14);
+            heightPx = titleAbove
+                ? Math.max(LOGO_HEIGHT_MIN, Math.min(LOGO_HEIGHT_MAX, Math.round(fs * 1.5)))
+                : 24;
+        }
+
+        for (const slot of ["left", "center", "right"] as LogoSlot[]) {
+            const el = slotEl(slot);
+            el.replaceChildren();
+            el.style.gap = `${gap}px`;
+        }
+        this.logoEl.style.height = `${heightPx}px`;
+        if (this.logoEl.getAttribute("src") !== src) this.logoEl.src = src;   // validated data: URI only
+        slotEl(logoSlot).appendChild(this.logoEl);
+        if (titleAbove) {
+            this.titleEl.style.padding = "0";
+            this.titleEl.style.width = "auto";
+            this.titleEl.style.minWidth = "0";
+            slotEl(titleSlot).appendChild(this.titleEl);   // after the logo when they share a slot
+        }
+        if (this.headerEl.parentElement !== this.target || this.headerEl.nextSibling !== this.slicerRow) {
+            this.target.insertBefore(this.headerEl, this.slicerRow);
+        }
+    }
+
     private makeStatusChip(s: any): HTMLElement | null {
         const card = this.formattingSettings.statusChip;
         if (this.statusText === null || !card.show.value) return null;

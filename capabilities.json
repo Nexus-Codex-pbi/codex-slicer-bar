@@ -86,6 +86,60 @@
         }
       }
     },
+    "logo": {
+      "displayName": "Logo",
+      "properties": {
+        "show": {
+          "displayName": "Show logo",
+          "type": {
+            "bool": true
+          }
+        },
+        "image": {
+          "displayName": "Logo image",
+          "type": {
+            "text": true
+          }
+        },
+        "position": {
+          "displayName": "Position",
+          "type": {
+            "enumeration": [
+              {
+                "displayName": "Left",
+                "value": "left"
+              },
+              {
+                "displayName": "Centre",
+                "value": "center"
+              },
+              {
+                "displayName": "Right",
+                "value": "right"
+              }
+            ]
+          }
+        },
+        "autoHeight": {
+          "displayName": "Auto height",
+          "type": {
+            "bool": true
+          }
+        },
+        "height": {
+          "displayName": "Height (px)",
+          "type": {
+            "numeric": true
+          }
+        },
+        "gap": {
+          "displayName": "Gap to title (px)",
+          "type": {
+            "numeric": true
+          }
+        }
+      }
+    },
     "statusChip": {
       "displayName": "Status chip",
       "properties": {

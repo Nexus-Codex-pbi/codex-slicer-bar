@@ -358,8 +358,81 @@ export class StatusChipSettings extends FormattingSettingsCard {
     slices: FormattingSettingsSlice[] = [this.prefix, this.textColor, this.fillColor, this.position];
 }
 
+/**
+ * Logo (v1.1.1.21, ROADMAP "v1.1.2.0 Header Bar", logo part). Off by default,
+ * so a saved report renders exactly as 1.1.1.20.
+ *
+ * Image storage: a TextInput holding a data: URI. powerbi-visuals-utils-
+ * formattingmodel 6.0.4 ships an ImageUpload slice, but API 5.11.0's
+ * capabilities schema has no image value type to back it (valueType keys:
+ * bool, enumeration, fill, fillRule, formatting, integer, numeric, filter,
+ * operations, text, scripting, geography), and Microsoft Learn's format-pane
+ * mapping table lists none. Only svg/png/jpeg data URIs are drawn (visual.ts
+ * safeLogoSrc); anything else, http(s) included, draws nothing. No network.
+ */
+export const LOGO_HEIGHT_DEFAULT = 32;
+export const LOGO_HEIGHT_MIN = 16;
+export const LOGO_HEIGHT_MAX = 64;
+
+export class LogoSettings extends FormattingSettingsCard {
+    name = "logo";
+    displayName = "Logo";
+    description = "A logo in a header row above the bar, beside the title when both use the same position.";
+
+    show = new formattingSettings.ToggleSwitch({
+        name: "show",
+        displayName: "Show logo",
+        value: false,
+    });
+    topLevelSlice = this.show;
+    image = new formattingSettings.TextInput({
+        name: "image",
+        displayName: "Logo image",
+        description: "Paste a data URI (data:image/svg+xml, data:image/png or data:image/jpeg). Keep it under 100 KB; SVG is preferred. Web links are not loaded.",
+        placeholder: "data:image/svg+xml;base64,…",
+        value: "",
+    });
+    position = new formattingSettings.ItemDropdown({
+        name: "position",
+        displayName: "Position",
+        items: [
+            { displayName: "Left", value: "left" },
+            { displayName: "Centre", value: "center" },
+            { displayName: "Right", value: "right" },
+        ],
+        value: { displayName: "Left", value: "left" },
+    });
+    autoHeight = new formattingSettings.ToggleSwitch({
+        name: "autoHeight",
+        displayName: "Auto height",
+        description: "Match the title's line height (24 px without a title).",
+        value: true,
+    });
+    height = new formattingSettings.NumUpDown({
+        name: "height",
+        displayName: "Height (px)",
+        value: LOGO_HEIGHT_DEFAULT,
+        options: {
+            minValue: { type: powerbi.visuals.ValidatorType.Min, value: LOGO_HEIGHT_MIN },
+            maxValue: { type: powerbi.visuals.ValidatorType.Max, value: LOGO_HEIGHT_MAX },
+        },
+    });
+    gap = new formattingSettings.NumUpDown({
+        name: "gap",
+        displayName: "Gap to title (px)",
+        value: 8,
+        options: {
+            minValue: { type: powerbi.visuals.ValidatorType.Min, value: 0 },
+            maxValue: { type: powerbi.visuals.ValidatorType.Max, value: 32 },
+        },
+    });
+
+    slices: FormattingSettingsSlice[] = [this.image, this.position, this.autoHeight, this.height, this.gap];
+}
+
 export class VisualFormattingSettingsModel extends FormattingSettingsModel {
     titleSettings = new TitleSettings();
+    logo = new LogoSettings();
     slicerBarCard = new SlicerBarSettings();
     statusChip = new StatusChipSettings();
     background = new BackgroundSettings();
@@ -381,7 +454,7 @@ export class VisualFormattingSettingsModel extends FormattingSettingsModel {
 
     // statusChip is hidden (visible=false) unless the Status well is bound,
     // so the built pane of a report without it is the 1.1.1.19 pane.
-    cards = [this.titleSettings, this.slicerBarCard, this.statusChip, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
+    cards = [this.titleSettings, this.logo, this.slicerBarCard, this.statusChip, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
 
     /** Simple mode (#1186): the Fields sections card sits right after Slicer Bar. */
     addFieldsCard(card: SectionOverrideCard): void {

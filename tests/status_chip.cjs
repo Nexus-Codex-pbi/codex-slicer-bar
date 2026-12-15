@@ -181,8 +181,10 @@ if (base) {
     for (const [name, spec] of Object.entries(EMPTY_SPECS)) {
         check(`empty well, DOM and pane identical to base: ${name}`, () => {
             const a = createVisual(base).update(spec), b = createVisual(pkg).update(spec);
-            assert.strictEqual(b.snapshot(), a.snapshot());
-            assert.strictEqual(b.pane(), a.pane());
+            assert.strictEqual(b.snapshot(), a.snapshot(), "dom");
+            // 1.1.1.21 adds the Logo card to every pane; the rest must not move.
+            const noLogo = v => { const m = JSON.parse(v.pane()); m.cards = m.cards.filter(c => !JSON.stringify(c).includes('"objectName":"logo"')); return JSON.stringify(m); };
+            assert.strictEqual(noLogo(b), noLogo(a), "pane minus Logo card");
         });
     }
 }
