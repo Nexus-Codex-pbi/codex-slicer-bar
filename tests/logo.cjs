@@ -13,6 +13,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const { createVisual } = require("./harness.cjs");
+const { flatPane, normaliseDom } = require("./pane_flat.cjs");
 const { openBrowser, loadVisual } = require("./layout.cjs");
 const cases = require("./legacy_cases.cjs");
 
@@ -48,7 +49,8 @@ const title = (props = {}) => Object.assign({ showTitle: true, titleText: "SALES
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
 const img = v => v.document.querySelector("img.osb-slicer-logo");
-const header = v => v.document.querySelector(".osb-slicer-header");
+const header = v => v.document.querySelector(".osb-slicer-header");   // retired in 1.1.1.24: must never exist
+const area = v => v.document.querySelector(".osb-logo-area");
 
 // ── Validation (P3) ────────────────────────────────────────────────────────
 const INVALID = {
@@ -100,34 +102,48 @@ check("Show logo off with a valid image: no img, no header", () => {
 });
 
 // ── Placement in the DOM ───────────────────────────────────────────────────
-const slotOf = el => el.closest(".osb-header-slot").dataset.slot;
-for (const pos of ["left", "center", "right"]) {
-    check(`position ${pos}: logo in the ${pos} slot, header before the bar row`, () => {
-        const v = createVisual(pkg).update(twoFields({ logo: logo({ position: pos }) }));
-        assert.strictEqual(slotOf(img(v)), pos);
-        assert.strictEqual(header(v).nextElementSibling, v.document.querySelector(".osb-slicer-row"));
+const paneCards = v => JSON.parse(v.pane()).cards;
+const isLogoCard = c => JSON.stringify(c).includes('"objectName":"logo"');
+const rowOf = v => v.document.querySelector(".osb-slicer-row");
+const MODES = {
+    "no title": {},
+    "title above": { titleSettings: title() },
+    "title inline": { titleSettings: title(), slicerBar: { titleInline: true } },
+    "title inline, stacked": { titleSettings: title(), slicerBar: { titleInline: true, sectionLayout: "stacked" } },
+};
+for (const [mode, objs] of Object.entries(MODES)) {
+    check(`${mode}: logo in its own area, first child of the root, no header; title and bar untouched`, () => {
+        const v = createVisual(pkg).update(twoFields(Object.assign({ logo: logo() }, objs)));
+        const root = rowOf(v).parentElement;
+        assert.strictEqual(header(v), null);
+        assert.strictEqual(img(v).parentElement, area(v));
+        assert.strictEqual(root.firstElementChild, area(v));
+        assert.ok(!rowOf(v).contains(img(v)), "logo inside the bar row");
+        const t = v.document.querySelector(".osb-slicer-title");
+        if (objs.slicerBar && objs.slicerBar.titleInline) assert.strictEqual(t.parentElement, rowOf(v));
+        else if (objs.titleSettings) assert.strictEqual(t.nextElementSibling, rowOf(v));
+        assert.ok(/px$/.test(root.style.paddingLeft), "root left padding reserves the area");
     });
 }
-check("logo + title same slot (left): logo first, then title", () => {
-    const v = createVisual(pkg).update(twoFields({ logo: logo(), titleSettings: title({ titleAlign: "left" }) }));
-    const t = v.document.querySelector(".osb-slicer-title");
-    assert.strictEqual(slotOf(t), "left");
-    assert.strictEqual(img(v).nextElementSibling, t);
-});
-check("logo left, title right: each in its own slot", () => {
-    const v = createVisual(pkg).update(twoFields({ logo: logo(), titleSettings: title({ titleAlign: "right" }) }));
-    assert.strictEqual(slotOf(img(v)), "left");
-    assert.strictEqual(slotOf(v.document.querySelector(".osb-slicer-title")), "right");
-});
-check("inline title stays in the bar row; logo in the header", () => {
+check("title mode switches keep the logo in the same area", () => {
     const v = createVisual(pkg).update(twoFields({ logo: logo(), titleSettings: title(), slicerBar: { titleInline: true } }));
-    assert.ok(v.document.querySelector(".osb-slicer-row .osb-slicer-title"));
-    assert.strictEqual(slotOf(img(v)), "left");
+    const a1 = area(v);
+    v.update(twoFields({ logo: logo(), titleSettings: title() }));
+    v.update(twoFields({ logo: logo() }));
+    assert.strictEqual(area(v), a1);
+    assert.strictEqual(v.document.querySelectorAll("img.osb-slicer-logo").length, 1);
 });
-check("logo turned off after on: header gone, title back above the bar row", () => {
+check("pane: logo Position hidden in every title mode", () => {
+    for (const objs of Object.values(MODES)) {
+        const v = createVisual(pkg).update(twoFields(Object.assign({ logo: logo() }, objs)));
+        assert.ok(!JSON.stringify(paneCards(v).find(isLogoCard)).includes('"logo-position"'));
+    }
+});
+check("logo turned off after on: area gone, padding cleared, title above the bar row", () => {
     const v = createVisual(pkg).update(twoFields({ logo: logo(), titleSettings: title() }));
     v.update(twoFields({ logo: logo({ show: false }), titleSettings: title() }));
-    assert.strictEqual(header(v), null);
+    assert.strictEqual(area(v), null);
+    assert.strictEqual(rowOf(v).parentElement.style.paddingLeft, "");
     const t = v.document.querySelector(".osb-slicer-title");
     assert.strictEqual(t.parentElement, v.document.querySelector(".osb-slicer-row").parentElement);
     assert.strictEqual(t.nextElementSibling, v.document.querySelector(".osb-slicer-row"));
@@ -142,25 +158,23 @@ if (base) {
 }
 
 // ── Context menu, policy 1180.2.5 ──────────────────────────────────────────
-check("right-click on the logo and on the header calls showContextMenu", () => {
+check("right-click on the logo and on its area calls showContextMenu", () => {
     const v = createVisual(pkg).update(twoFields({ logo: logo(), titleSettings: title() }));
     const seen = [];
     v.visual.selectionManager.showContextMenu = (sel, pos) => { seen.push(pos); return Promise.resolve(); };
-    for (const el of [img(v), header(v)]) {
+    for (const el of [img(v), area(v)]) {
         el.dispatchEvent(new v.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 6 }));
     }
     assert.strictEqual(seen.length, 2);
 });
 
 // ── Pane ───────────────────────────────────────────────────────────────────
-const paneCards = v => JSON.parse(v.pane()).cards;
-const isLogoCard = c => JSON.stringify(c).includes('"objectName":"logo"');
-check("pane: Logo card present, Height hidden while Auto height is on", () => {
+check("pane: Logo card present, Height hidden while Auto height is on, Position never shown", () => {
     const v = createVisual(pkg).update(twoFields());
     const uids = vis => paneCards(vis).find(isLogoCard).groups.flatMap(g => g.slices.map(sl => sl.uid));
-    assert.deepStrictEqual(uids(v), ["logo-image", "logo-position", "logo-autoHeight", "logo-gap"]);
+    assert.deepStrictEqual(uids(v), ["logo-image", "logo-autoHeight", "logo-gap"]);
     const v2 = createVisual(pkg).update(twoFields({ logo: { autoHeight: false } }));
-    assert.deepStrictEqual(uids(v2), ["logo-image", "logo-position", "logo-autoHeight", "logo-height", "logo-gap"]);
+    assert.deepStrictEqual(uids(v2), ["logo-image", "logo-autoHeight", "logo-height", "logo-gap"]);
 });
 
 // ── P1: Show logo off = base, in jsdom ─────────────────────────────────────
@@ -172,9 +186,8 @@ function runCase(p, c, logoObj) {
             v.update(spec, b);
         } else if (op === "click") v.click(v.chip(a, b));
     }
-    const pane = JSON.parse(v.pane());
-    pane.cards = pane.cards.filter(cd => !isLogoCard(cd));
-    return { dom: v.snapshot(), pane: JSON.stringify(pane), filters: v.calls.applyJsonFilter, failed: v.calls.renderingFailed };
+    // 1.1.1.24: the pane is compared slice by slice (tests/pane_flat.cjs), as the grouped pane nests them anew.
+    return { dom: normaliseDom(v.snapshot()), pane: flatPane(v.pane(), { dropObjects: ["logo"] }), filters: v.calls.applyJsonFilter, failed: v.calls.renderingFailed };
 }
 if (base) {
     const variants = { "logo off (default)": null, "show on, invalid http image": { show: true, image: "http://example.com/x.png" } };
@@ -197,47 +210,41 @@ const chrome = (name, fn) => chromeChecks.push([name, fn]);
 const boxes = page => page.evaluate(() => {
     const r = el => { if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width, height: b.height }; };
     const im = document.querySelector("img.osb-slicer-logo");
+    const row = document.querySelector(".osb-slicer-row");
+    const firstItem = row && Array.from(row.querySelectorAll(".osb-slicer-title, .osb-slicer-label")).map(e => e.getBoundingClientRect()).sort((x, y) => x.left - y.left)[0];
+    const t = document.querySelector(".osb-slicer-title");
+    const parts = [row].concat(t && t.style.display !== "none" ? [t] : []).map(e => e.getBoundingClientRect()).filter(x => x.height > 0);
+    const root = parts.length ? { top: Math.min(...parts.map(x => x.top)), bottom: Math.max(...parts.map(x => x.bottom)) } : null;
     return {
         logo: r(im), loaded: im ? im.complete && im.naturalWidth > 0 : false,
-        title: r(document.querySelector(".osb-slicer-header .osb-slicer-title")),
-        header: r(document.querySelector(".osb-slicer-header")),
-        row: r(document.querySelector(".osb-slicer-row")),
+        title: r(document.querySelector(".osb-slicer-title")),
+        row: r(row), first: firstItem ? { left: firstItem.left } : null,
+        root: root ? { top: root.top, bottom: root.bottom } : null,
     };
 });
 const near = (a, b, what) => assert.ok(Math.abs(a - b) <= TOL, `${what}: ${a} vs ${b}`);
 const CASES = {
-    "logo-left": twoFields({ logo: logo({ position: "left" }) }),
-    "logo-centre": twoFields({ logo: logo({ position: "center" }) }),
-    "logo-right": twoFields({ logo: logo({ position: "right" }) }),
-    "logo-with-title-same-slot": twoFields({ logo: logo({ position: "left" }), titleSettings: title({ titleAlign: "left" }) }),
-    "logo-height-48": twoFields({ logo: logo({ autoHeight: false, height: 48 }) }),
-    "logo-centre-title-centre": twoFields({ logo: logo({ position: "center" }), titleSettings: title({ titleAlign: "center" }) }),
+    "no-title": [twoFields({ logo: logo() }), 24],
+    "title-above": [twoFields({ logo: logo(), titleSettings: title() }), 21],
+    "title-inline": [twoFields({ logo: logo(), titleSettings: title(), slicerBar: { titleInline: true } }), 21],
+    "title-inline-stacked": [twoFields({ logo: logo(), titleSettings: title(), slicerBar: { titleInline: true, sectionLayout: "stacked" } }), 21],
+    "height-48-gap-16": [twoFields({ logo: logo({ autoHeight: false, height: 48, gap: 16 }), titleSettings: title() }), 48],
 };
-const ASSERT = {
-    "logo-left": b => { near(b.logo.left, PAD, "logo left at padding"); },
-    "logo-centre": b => { near((b.logo.left + b.logo.right) / 2, W / 2, "logo centre at bar centre"); },
-    "logo-right": b => { near(b.logo.right, W - PAD, "logo right at padding"); },
-    "logo-with-title-same-slot": b => {
-        near(b.logo.left, PAD, "logo left at padding");
-        near(b.title.left, b.logo.right + 8, "title starts gap 8 after logo");
-    },
-    "logo-height-48": b => { near(b.logo.height, 48, "logo height"); near(b.logo.width, 144, "width keeps 3:1"); },
-    "logo-centre-title-centre": b => {
-        assert.ok(b.title.left > b.logo.right, "title after logo");
-        near((b.logo.left + b.title.right) / 2, W / 2, "group centred");
-    },
-};
-for (const [name, spec] of Object.entries(CASES)) {
-    chrome(`chrome | ${name}: logo loaded, above the bar row, placed as named`, async browser => {
+for (const [name, [spec, hExp]] of Object.entries(CASES)) {
+    chrome(`chrome | ${name}: logo at the far left, centred vertically, everything else to its right`, async browser => {
         const v = await loadVisual(browser, pkg, spec, { width: W, height: H });
         const b = await boxes(v.page);
         if (shotsDir) await v.page.screenshot({ path: path.join(shotsDir, `${name}.png`) });
         await v.page.close();
         assert.ok(b.logo, "no logo");
         assert.ok(b.loaded, "image did not decode");
-        assert.ok(b.logo.bottom <= b.row.top + TOL, `logo bottom ${b.logo.bottom} below row top ${b.row.top}`);
-        if (name !== "logo-height-48") near(b.logo.height, name.includes("title") ? 21 : 24, "auto height");
-        ASSERT[name](b);
+        near(b.logo.left, PAD, "logo left at padding");
+        near(b.logo.height, hExp, "logo height");
+        near(b.logo.width, hExp * 3, "width keeps 3:1");
+        near((b.logo.top + b.logo.bottom) / 2, (b.root.top + b.root.bottom) / 2, "logo centred on the content (title + bar)");
+        const gap = name === "height-48-gap-16" ? 16 : 8;
+        near(b.first.left, b.logo.right + gap, "first title/label starts one gap after the logo");
+        if (b.title && name !== "no-title" && !name.startsWith("title-inline")) near(b.title.left + 12, b.logo.right + gap, "title-above text (12 px padding) starts one gap after the logo");
     });
 }
 chrome("chrome | invalid http image: no img element, nothing requested", async browser => {

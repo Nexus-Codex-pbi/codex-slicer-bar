@@ -2,6 +2,7 @@
 
 import powerbi from "powerbi-visuals-api";
 import { FormattingSettingsService } from "powerbi-visuals-utils-formattingmodel";
+import { PaneFormattingService } from "./paneLayout";
 import "./../style/visual.less";
 
 import VisualConstructorOptions = powerbi.extensibility.visual.VisualConstructorOptions;
@@ -203,13 +204,15 @@ export class Visual implements IVisual {
     // v2 standard) — persistent div above the slicer row, hidden unless
     // showTitle && titleText (render-nothing default, D-06).
     private titleEl: HTMLElement;
-    // Logo header row (v1.1.1.21): built on first use and attached only while a
-    // valid logo is shown, so a report with Show logo off keeps the 1.1.1.20 DOM.
-    private headerEl: HTMLElement | null = null;
+    // Logo area (fixed left, 1.1.1.24): built on first use and attached only
+    // while a valid logo is shown, so a report with Show logo off keeps the
+    // 1.1.1.20 DOM.
     // 1.1.1.23: Fields bound but ignored (Category/Label in use) while the
     // report is being edited. Never true in reading view.
     private fieldsIgnoredHint = false;
     private logoEl: HTMLImageElement | null = null;
+    private logoArea: HTMLDivElement | null = null;
+    private logoPadSet = false;
     // Corner-bracket card signature (suite kit) — accent-tinted overlay on the
     // full-tile root, painted above the bar. pointer-events:none.
     private cornerSignature: CardSignatureHandle | null = null;
@@ -261,7 +264,7 @@ export class Visual implements IVisual {
         this.tooltipService = options.host.tooltipService;
         this.colorPalette = options.host.colorPalette as powerbi.extensibility.ISandboxExtendedColorPalette;
         this.isHighContrast = this.colorPalette.isHighContrast || false;
-        this.formattingSettingsService = new FormattingSettingsService();
+        this.formattingSettingsService = new PaneFormattingService();
         this.target = options.element;
         this.target.style.display = "flex";
         this.target.style.flexDirection = "column";
@@ -424,6 +427,10 @@ export class Visual implements IVisual {
             this.titleColorAuthored = (dv.metadata?.objects as any)?.titleSettings?.titleColor != null;
             // Height (px) is only meaningful with Auto height off.
             this.formattingSettings.logo.height.visible = !this.formattingSettings.logo.autoHeight.value;
+            // The logo always sits in its fixed left area (1.1.1.24): Position no longer applies.
+            this.formattingSettings.logo.position.visible = false;
+            this.formattingSettings.slicerBarCard.sectionRows.visible =
+                String(this.formattingSettings.slicerBarCard.sectionLayout?.value?.value || "row") === "stacked";
 
             const parsed = parseDataView(dv, this.host.locale);
 
@@ -726,7 +733,7 @@ export class Visual implements IVisual {
             this.titleEl.style.display = "none";
         }
 
-        this.renderLogoHeader(showTitle && !titleInline);
+        this.renderLogo(showTitle);
 
         // Fill-tile background (D-05): the bar band was painted before, leaving
         // the host tile visible above/below the bar = "multiple backgrounds".
@@ -855,6 +862,11 @@ export class Visual implements IVisual {
         if (stacked && visibleSections.length > 0) {
             stack = document.createElement("div");
             stack.className = "osb-section-stack";
+            // Grid of N rows (default 2), filled left to right then down; the
+            // columns line up so 4 sections in 2 rows read as 2 x 2.
+            const nRows = Math.max(1, Math.min(10, Math.round(Number(s.sectionRows?.value ?? 2)) || 2));
+            const cols = Math.max(1, Math.ceil(visibleSections.length / Math.min(nRows, visibleSections.length)));
+            stack.style.gridTemplateColumns = `repeat(${cols}, auto)`;
             this.slicerRow.appendChild(stack);
         }
         this.sectionHost = this.slicerRow;
@@ -990,87 +1002,92 @@ export class Visual implements IVisual {
      *  Clear all cannot remove it. Right-click bubbles to the root's context
      *  menu handler like every other bar element (1180.2.5). */
     /**
-     * Logo slot (v1.1.1.21). A header row above the bar with three slots (Left,
-     * Centre, Right). When the title is shown above the bar it moves into the
-     * slot named by its own Alignment; if that is the logo's slot the logo comes
-     * first, then the title (navbar order). An inline title stays in the bar.
+     * Logo area (v1.1.1.21; fixed left area since 1.1.1.24, Neil 2026-12-18:
+     * "the logo should be in a fixed area, independent of the title, to the
+     * left of everything"). The logo sits in its own area at the far left of
+     * the visual, vertically centred on the content (title + bar). The title (inline
+     * or above) and the bar start to its right: the root's left padding is
+     * widened by the logo's width plus the gap. Nothing else moves, so the
+     * title and bar DOM are exactly as with Show logo off.
      *
-     * Show logo off, or no valid image: the header is detached and the title is
-     * back where 1.1.1.20 puts it, so the DOM is unchanged.
+     * Show logo off, or no valid image: the area is detached and the root's
+     * left padding is cleared only if we set it, so the DOM is unchanged.
      *
-     * Policy 1180.2.5 (context menu): the header is a descendant of this.target,
-     * so a right-click on the logo or header bubbles to the target's
-     * contextmenu listener (selectionManager.showContextMenu). Do not stop
-     * propagation on these elements. tests/logo.cjs asserts it.
+     * Policy 1180.2.5 (context menu): the area is a descendant of this.target,
+     * so a right-click on the logo bubbles to the target's contextmenu
+     * listener (selectionManager.showContextMenu). Do not stop propagation on
+     * these elements. tests/logo.cjs asserts it.
      */
-    private renderLogoHeader(titleAbove: boolean): void {
+    private renderLogo(titleShown: boolean): void {
         const card = this.formattingSettings.logo;
         const src = card?.show?.value ? safeLogoSrc(card.image?.value) : null;
-
-        // Restore the title to its 1.1.1.20 place before deciding anything. (A
-        // shown, above-bar title was already put back by the title block, which
-        // also reset its padding and width; min-width is ours alone.)
-        this.titleEl.style.minWidth = "";
-        if (this.headerEl && this.headerEl.contains(this.titleEl)) {
-            this.target.insertBefore(this.titleEl, this.slicerRow);
-            this.titleEl.style.padding = "4px 12px 2px";
-            this.titleEl.style.width = "";
-        }
         if (!src) {
-            if (this.headerEl?.parentElement) this.headerEl.parentElement.removeChild(this.headerEl);
-            if (this.logoEl) this.logoEl.removeAttribute("src");
+            if (this.logoArea?.parentElement) this.logoArea.parentElement.removeChild(this.logoArea);
+            if (this.logoEl) { this.logoEl.removeAttribute("src"); this.logoEl.onload = null; }
+            if (this.logoPadSet) { this.target.style.paddingLeft = ""; this.logoPadSet = false; }
             return;
         }
-
-        if (!this.headerEl) {
-            this.headerEl = document.createElement("div");
-            this.headerEl.className = "osb-slicer-header";
-            for (const slot of ["left", "center", "right"] as LogoSlot[]) {
-                const el = document.createElement("div");
-                el.className = `osb-header-slot osb-header-slot-${slot}`;
-                el.dataset.slot = slot;
-                this.headerEl.appendChild(el);
-            }
+        if (!this.logoArea) {
+            this.logoArea = document.createElement("div");
+            this.logoArea.className = "osb-logo-area";
             this.logoEl = document.createElement("img");
             this.logoEl.className = "osb-slicer-logo";
             this.logoEl.alt = "Logo";
             this.logoEl.draggable = false;
+            this.logoArea.appendChild(this.logoEl);
         }
-        const slotEl = (slot: LogoSlot) => this.headerEl.querySelector(`[data-slot="${slot}"]`) as HTMLElement;
-        const logoSlot = logoSlotFor(card.position?.value?.value);
         const titleFmt = this.formattingSettings.titleSettings;
-        const titleSlot = logoSlotFor(textAlignFor(titleFmt?.titleAlign?.value as string));
         const gap = Math.max(0, Math.min(32, Number(card.gap?.value ?? 8)));
-
         let heightPx: number;
         if (card.autoHeight?.value === false) {
             const h = Number(card.height?.value);
             heightPx = Number.isFinite(h) ? Math.max(LOGO_HEIGHT_MIN, Math.min(LOGO_HEIGHT_MAX, Math.round(h))) : LOGO_HEIGHT_DEFAULT;
         } else {
-            // Auto: the title's line height (font size x 1.5) when it shares the row, else 24 px.
+            // Auto: the title's line height (font size x 1.5) when a title is shown, else 24 px.
             const fs = Number(titleFmt?.titleFontSize?.value ?? 14);
-            heightPx = titleAbove
+            heightPx = titleShown
                 ? Math.max(LOGO_HEIGHT_MIN, Math.min(LOGO_HEIGHT_MAX, Math.round(fs * 1.5)))
                 : 24;
         }
-
-        for (const slot of ["left", "center", "right"] as LogoSlot[]) {
-            const el = slotEl(slot);
-            el.replaceChildren();
-            el.style.gap = `${gap}px`;
-        }
         this.logoEl.style.height = `${heightPx}px`;
         if (this.logoEl.getAttribute("src") !== src) this.logoEl.src = src;   // validated data: URI only
-        slotEl(logoSlot).appendChild(this.logoEl);
-        if (titleAbove) {
-            this.titleEl.style.padding = "0";
-            this.titleEl.style.width = "auto";
-            this.titleEl.style.minWidth = "0";
-            slotEl(titleSlot).appendChild(this.titleEl);   // after the logo when they share a slot
+        if (this.target.firstChild !== this.logoArea) this.target.insertBefore(this.logoArea, this.target.firstChild);
+
+        // Reserve the area: logo width (from the image's own aspect ratio) + gap.
+        const reserve = () => {
+            const img = this.logoEl;
+            const w = img.naturalWidth > 0 && img.naturalHeight > 0
+                ? heightPx * img.naturalWidth / img.naturalHeight
+                : img.getBoundingClientRect().width;
+            this.target.style.paddingLeft = `${Math.ceil(w) + gap}px`;
+            this.logoPadSet = true;
+        };
+        this.logoEl.onload = () => { reserve(); this.placeLogoArea(); };
+        reserve();
+        // Vertical placement needs the finished layout of this update.
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => this.placeLogoArea());
+    }
+
+    /** Centres the logo area on the content (title + bar), not the whole
+     *  visual, so it stays level with the bar under any vertical alignment. */
+    private placeLogoArea(): void {
+        if (!this.logoArea || this.logoArea.parentElement !== this.target) return;
+        const tr = this.target.getBoundingClientRect();
+        const parts = [this.slicerRow];
+        if (this.titleEl.style.display !== "none" && this.titleEl.parentElement === this.target) parts.push(this.titleEl);
+        let top = Infinity, bottom = -Infinity;
+        for (const el of parts) {
+            const r = el.getBoundingClientRect();
+            if (r.height <= 0) continue;
+            top = Math.min(top, r.top - tr.top);
+            bottom = Math.max(bottom, r.bottom - tr.top);
         }
-        if (this.headerEl.parentElement !== this.target || this.headerEl.nextSibling !== this.slicerRow) {
-            this.target.insertBefore(this.headerEl, this.slicerRow);
-        }
+        if (!Number.isFinite(top)) return;
+        const centre = (top + bottom) / 2;
+        const h = Math.max(bottom - top, this.logoEl.getBoundingClientRect().height);
+        this.logoArea.style.top = `${Math.round(centre - h / 2)}px`;
+        this.logoArea.style.bottom = "auto";
+        this.logoArea.style.height = `${Math.round(h)}px`;
     }
 
     private makeStatusChip(s: any): HTMLElement | null {

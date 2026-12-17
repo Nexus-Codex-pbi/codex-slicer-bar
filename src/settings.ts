@@ -14,6 +14,7 @@ import { LicenceSettings } from "./shared/licenceSettings";
 import { BorderSettings } from "./shared/borderSettings";
 import { CardSignatureSettings } from "./shared/cardSignatureSettings";
 import { textAlignFor, makeFontControl } from "./shared/textFormatting";
+import { groupFromCard, groupFromSlices, PaneCard } from "./paneLayout";
 
 // TitleSettings + alignment helpers live in _shared/formatting/ (D-13,
 // D-14 — frozen v2 standard from Plan 10). Re-exported so visual.ts can
@@ -198,9 +199,20 @@ export class SlicerBarSettings extends FormattingSettingsCard {
         displayName: "Section layout",
         items: [
             { displayName: "One row", value: "row" },
-            { displayName: "One row per section", value: "stacked" },
+            { displayName: "Rows", value: "stacked" },
         ],
         value: { displayName: "One row", value: "row" },
+    });
+    // Rows (1.1.1.24, Neil): sections fill a grid of this many rows, left to
+    // right then down, so 4 sections in 2 rows read as 2 x 2.
+    sectionRows = new formattingSettings.NumUpDown({
+        name: "sectionRows",
+        displayName: "Number of rows",
+        value: 2,
+        options: {
+            minValue: { type: powerbi.visuals.ValidatorType.Min, value: 1 },
+            maxValue: { type: powerbi.visuals.ValidatorType.Max, value: 10 },
+        },
     });
 
     slices: FormattingSettingsSlice[] = [
@@ -219,6 +231,7 @@ export class SlicerBarSettings extends FormattingSettingsCard {
         this.barAlignHorizontal,
         this.barAlignVertical,
         this.sectionLayout,
+        this.sectionRows,
     ];
 }
 
@@ -404,7 +417,7 @@ export const LOGO_HEIGHT_MAX = 64;
 export class LogoSettings extends FormattingSettingsCard {
     name = "logo";
     displayName = "Logo";
-    description = "A logo in a header row above the bar, beside the title when both use the same position.";
+    description = "A logo in a fixed area at the far left of the visual. The title and the bar start to its right.";
 
     show = new formattingSettings.ToggleSwitch({
         name: "show",
@@ -419,9 +432,12 @@ export class LogoSettings extends FormattingSettingsCard {
         placeholder: "data:image/svg+xml;base64,…",
         value: "",
     });
+    // Kept in capabilities so saved reports still parse; never shown since
+    // 1.1.1.24 (the logo always sits in its fixed left area).
     position = new formattingSettings.ItemDropdown({
         name: "position",
         displayName: "Position",
+        visible: false,
         items: [
             { displayName: "Left", value: "left" },
             { displayName: "Centre", value: "center" },
@@ -446,7 +462,7 @@ export class LogoSettings extends FormattingSettingsCard {
     });
     gap = new formattingSettings.NumUpDown({
         name: "gap",
-        displayName: "Gap to title (px)",
+        displayName: "Gap (px)",
         value: 8,
         options: {
             minValue: { type: powerbi.visuals.ValidatorType.Min, value: 0 },
@@ -481,10 +497,34 @@ export class VisualFormattingSettingsModel extends FormattingSettingsModel {
 
     // statusChip is hidden (visible=false) unless the Status well is bound,
     // so the built pane of a report without it is the 1.1.1.19 pane.
-    cards = [this.titleSettings, this.logo, this.slicerBarCard, this.statusChip, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
+    //
+    // Grouped like the rest of the suite (#1184, Neil 2026-12-18: the standard for
+    // every submission): Appearance (Theme first), then Chart settings (the old
+    // flat "Slicer Bar" card split into Labels, Chips, Layout, Behaviour), then
+    // the visual's own cards, Licence last. Only the pane is grouped: every slice
+    // stays pinned to the capabilities object it was saved under (paneLayout.ts),
+    // so saved reports keep their settings.
+    private sb = this.slicerBarCard;
+    appearanceCard = new PaneCard("appearance", "Appearance", [
+        groupFromCard(this.codexTheme, { name: "appearanceTheme", displayName: "Theme" }),
+        groupFromCard(this.titleSettings, { name: "appearanceTitle", toggle: this.titleSettings.showTitle }),
+        groupFromCard(this.background, { name: "appearanceBackground" }),
+        groupFromCard(this.visualBorder, { name: "appearanceBorder" }),
+        groupFromCard(this.cardSignature, { name: "appearanceCornerAccents" }),
+    ]);
+    chartSettingsCard = new PaneCard("chartSettings", "Chart settings", [
+        groupFromSlices(this.sb, () => [this.sb.labelColor, this.sb.labelFont], { name: "chartLabels", displayName: "Labels" }),
+        groupFromSlices(this.sb, () => [this.sb.chipColor, this.sb.chipTransparency, this.sb.chipTextColor, this.sb.chipFont],
+            { name: "chartChips", displayName: "Chips" }),
+        groupFromSlices(this.sb, () => [this.sb.titleInline, this.sb.barAlignHorizontal, this.sb.barAlignVertical, this.sb.sectionLayout, this.sb.sectionRows],
+            { name: "chartLayout", displayName: "Layout" }),
+        groupFromSlices(this.sb, () => [this.sb.defaultDisplayMode, this.sb.defaultSelectionMode, this.sb.maxVisibleChips, this.sb.maxVisibleSections, this.sb.fanDirection],
+            { name: "chartBehaviour", displayName: "Behaviour" }),
+    ]);
+    cards: formattingSettings.Cards[] = [this.appearanceCard, this.chartSettingsCard, this.logo, this.statusChip, this.licence];
 
-    /** Simple mode (#1186): the Fields sections card sits right after Slicer Bar. */
+    /** Simple mode (#1186): the Fields sections card sits right after Chart settings. */
     addFieldsCard(card: SectionOverrideCard): void {
-        (this.cards as formattingSettings.Cards[]).splice(this.cards.indexOf(this.slicerBarCard) + 1, 0, card);
+        this.cards.splice(this.cards.indexOf(this.chartSettingsCard) + 1, 0, card);
     }
 }

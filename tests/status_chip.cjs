@@ -13,6 +13,7 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
+const { flatPane, normaliseDom } = require("./pane_flat.cjs");
 const { createVisual } = require("./harness.cjs");
 const { openBrowser, loadVisual } = require("./layout.cjs");
 
@@ -181,15 +182,12 @@ if (base) {
     for (const [name, spec] of Object.entries(EMPTY_SPECS)) {
         check(`empty well, DOM and pane identical to base: ${name}`, () => {
             const a = createVisual(base).update(spec), b = createVisual(pkg).update(spec);
-            assert.strictEqual(b.snapshot(), a.snapshot(), "dom");
+            assert.strictEqual(normaliseDom(b.snapshot()), normaliseDom(a.snapshot()), "dom");
             // 1.1.1.21 adds the Logo card to every pane, and 1.1.1.22 suffixes the
-            // repeated Fields-section slice uids (-1, -2; tests/pane_uids.cjs); the
-            // rest must not move.
-            const noLogo = v => {
-                const m = JSON.parse(v.pane());
-                m.cards = m.cards.filter(c => !JSON.stringify(c).includes('"objectName":"logo"'));
-                return JSON.stringify(m).replace(/"(sectionOverride-(?:displayMode|selectionMode|defaultValue))-\d+"/g, '"$1"');
-            };
+            // repeated Fields-section slice uids (-1, -2; tests/pane_uids.cjs);
+            // 1.1.1.24 groups the pane, so slices are compared as a set
+            // (tests/pane_flat.cjs). The rest must not move.
+            const noLogo = v => flatPane(v.pane(), { dropObjects: ["logo"] });
             assert.strictEqual(noLogo(b), noLogo(a), "pane minus Logo card");
         });
     }
@@ -320,7 +318,7 @@ const SHOTS = [
                     shots.push(await v.page.screenshot());
                     await v.page.close();
                 }
-                if (!shots[0].equals(shots[1])) throw new Error(`PNG differs (${shots[0].length} vs ${shots[1].length} bytes)`);
+                if (!Buffer.from(shots[0]).equals(Buffer.from(shots[1]))) throw new Error(`PNG differs (${shots[0].length} vs ${shots[1].length} bytes)`);
                 pass(label);
             } catch (e) { fail(label, e); }
         }

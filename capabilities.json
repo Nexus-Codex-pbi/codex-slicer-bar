@@ -420,10 +420,14 @@
           "type": {
             "enumeration": [
               { "displayName": "One row", "value": "row" },
-              { "displayName": "One row per section", "value": "stacked" }
+              { "displayName": "Rows", "value": "stacked" }
             ]
           },
           "displayName": "Section layout"
+        },
+        "sectionRows": {
+          "type": { "numeric": true },
+          "displayName": "Number of rows"
         }
       },
       "displayName": "Slicer Bar"
