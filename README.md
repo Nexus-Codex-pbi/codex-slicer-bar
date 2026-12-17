@@ -3,6 +3,11 @@
 ## Overview
 Data-driven slicer bar with configurable sections. Each section renders as chips or dropdown with single or multi-select, driven by a bridge table. Supports horizontal and vertical fan-out directions.
 
+## Two ways to bind data
+- **Simple mode (Fields well).** Drop one or more columns into **Fields**. Each column becomes its own section, its items are that column's distinct values in the model's order (a column's **Sort by column** is respected, because Power BI sends the values in that order), and selecting items filters that column directly. Set each section's display mode (Auto/Chips/Dropdown), selection mode (Single/Multi) and default value in the format pane under **Fields sections**; the section names come from the field names. No configuration table and no `Table.Column` text are needed.
+- **Advanced mode (driven by a configuration table).** The eight wells below (Category, Label, Value, Sort order, Display mode, Selection mode, Short label, Default value). Reports built this way behave exactly as before.
+- **Rule when both are bound:** if Category or Label is bound, the visual uses Advanced mode and ignores Fields. The **Fields sections** card says so and is disabled. Remove Category and Label to use Fields.
+
 ## Features
 - Creates slicer sections from a Category field (e.g., Date, Region, Product)
 - Each section contains items defined by Label and Value fields (Value is the filter target, e.g., Table.Column)
@@ -23,6 +28,8 @@ Data-driven slicer bar with configurable sections. Each section renders as chips
 ## Data Roles
 | Role | Display Name | Kind | Required? | Data Type | Description |
 |------|--------------|------|-----------|-----------|-------------|
+| fields | Fields | Grouping | No (any number) | Any column | Simple mode: each column becomes a section of its own values and filters that column directly. Ignored when Category or Label is bound. |
+| relateBy | Relate by (measure) | Measure | No (max 1) | Measure | Simple mode, optional: a measure from the table that links the Fields columns (for example a fact table's count). Each section then lists the values that have data for that measure. Use it to choose which linking table decides the values when there are several. |
 | category | Category | Grouping | No (max 1) | Text or Grouping | Section grouping — each distinct value creates a slicer section |
 | label | Label | Grouping | No (max 1) | Text or Grouping | Display text for each item within a section |
 | value | Value | Grouping | No (max 1) | Text or Grouping | Optional filter-target override as Table.Column (e.g. DimDate.Period). Otherwise the bound label/category column supplies the target. |
@@ -32,7 +39,7 @@ Data-driven slicer bar with configurable sections. Each section renders as chips
 | shortLabel | Short Label | Grouping | No (max 1) | Text or Grouping | Secondary text shown when item is selected (e.g. date range). Optional. |
 | defaultValue | Default Value | Grouping | No (max 1) | Text or Grouping | Label of the item to auto-select on load. Use a measure per page for dynamic defaults. |
 
-Note: Each role can have at most one field bound. A single Category or Label field is sufficient for a simple slicer. Bind both for grouped bridge-table sections. Display is static only when no filter-target metadata can be resolved.
+Note: Each Advanced-mode role can have at most one field bound; Fields takes any number. A single Category or Label field is sufficient for a simple slicer. Bind both for grouped bridge-table sections. Display is static only when no filter-target metadata can be resolved.
 
 ## Formatting Options
 The visual provides the following format pane cards:
@@ -53,15 +60,16 @@ The visual provides the following format pane cards:
 - Max Visible Sections: Maximum number of sections to display (sections beyond this are not shown)
 - Fan Direction: Auto, Fan Right, Fan Left, Fan Up, Fan Down (controls the direction of dropdown panels)
 
-### Section Override
-- Display Mode: Auto, Chips, or Dropdown (overrides the default for this section via data role)
-- Selection Mode: Single or Multi (overrides the default for this section via data role)
-- Default Value: Text label of the item to auto-select on load (overrides the default for this section via data role)
+### Fields sections (simple mode)
+Shown when the Fields well is bound, with one group per field, named after the field:
+- Display mode: Auto (uses the Slicer Bar default), Chips, or Dropdown
+- Selection mode: Single or Multi
+- Default value: label of the item to select when the report opens (case-insensitive); empty for none
 
 ## How to Use
 1. Import the `.pbiviz` file into Power BI Desktop (from the Visuals pane -> ... -> Import from file).
 2. Locate the visual in the Visualizations pane and add it to the report canvas.
-3. Bind data to the data roles:
+3. Bind data. Simple mode: drop the columns to slice by into **Fields** and stop there. Advanced mode:
    - Category or Label: Bind one field for a simple slicer, or both for grouped sections.
    - Value: Optional target override containing a Table.Column reference.
    - Optional: Sort Order (numeric field to sort items within each section)
@@ -85,7 +93,12 @@ The visual provides the following format pane cards:
 ## Limitations
 - Defaults apply when a section first arrives, its filter target changes, or its configured default changes. Clearing filters does not reapply an unchanged default. An empty or unbound data view resets cached options and selections.
 - The visual expects one row per item per section. Duplicate items within a section may cause unexpected behavior.
-- Each data role accepts only one field.
+- Each Advanced-mode data role accepts only one field.
+- **Sync slicers is not supported.** Power BI disables sync slicers for a custom slicer bound to more than one field ([Microsoft Learn, enable sync slicers: considerations and limitations](https://learn.microsoft.com/power-bi/developer/visuals/enable-sync-slicers#considerations-and-limitations)).
+- Simple mode reads all Fields columns in one query, which returns their combinations. The visual reads at most 30,000 rows, so columns whose combinations exceed that can show an incomplete list of values.
+- With two or more Fields columns from different tables, Power BI returns only the value combinations that have rows in a table related to both; with several such tables, the combinations found in any of them (measured in Desktop, #1186). A value with no rows there, for example a period with no data yet, does not appear in multi-field mode, while a single Fields column lists it. Bind **Relate by (measure)** to restrict the sections to one table's data: Desktop returned only that measure's table's combinations.
+- If the Fields columns share no related table at all, Power BI shows its own "Can't determine relationships between the fields" message on the visual. A Relate by measure does not fix that case: with a measure from an unrelated table Power BI returns every combination (a cross join).
+- Selecting every item in a section applies no filter for that section, so a section with a single value cannot filter.
 - The Value role must be a column that can be used in a filter (typically a table.column reference).
 - The Display Mode and Selection Mode roles, if bound, must be text fields with the expected values.
 - The Default Value role, if bound, must match the label text exactly (case-insensitive).

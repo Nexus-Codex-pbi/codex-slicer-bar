@@ -167,6 +167,41 @@ export class SlicerBarSettings extends FormattingSettingsCard {
         displayName: "Title inline with bar",
         value: false,
     });
+    // Bar alignment (#1191). Auto keeps the pre-1.1.1.19 rule: left, or right
+    // when Dropdown direction is Fan Left.
+    barAlignHorizontal = new formattingSettings.ItemDropdown({
+        name: "barAlignHorizontal",
+        displayName: "Horizontal alignment",
+        items: [
+            { displayName: "Auto", value: "auto" },
+            { displayName: "Left", value: "left" },
+            { displayName: "Centre", value: "center" },
+            { displayName: "Right", value: "right" },
+        ],
+        value: { displayName: "Auto", value: "auto" },
+    });
+    // Default Top: 1.1.1.9 to 1.1.1.18 render the bar at the top of the tile
+    // (measured #1191 G1), so Top keeps every saved report where it is.
+    barAlignVertical = new formattingSettings.ItemDropdown({
+        name: "barAlignVertical",
+        displayName: "Vertical alignment",
+        items: [
+            { displayName: "Top", value: "top" },
+            { displayName: "Middle", value: "middle" },
+            { displayName: "Bottom", value: "bottom" },
+        ],
+        value: { displayName: "Top", value: "top" },
+    });
+    // One row (default) = every section on the bar's single row, as before.
+    sectionLayout = new formattingSettings.ItemDropdown({
+        name: "sectionLayout",
+        displayName: "Section layout",
+        items: [
+            { displayName: "One row", value: "row" },
+            { displayName: "One row per section", value: "stacked" },
+        ],
+        value: { displayName: "One row", value: "row" },
+    });
 
     slices: FormattingSettingsSlice[] = [
         this.labelColor,
@@ -181,12 +216,252 @@ export class SlicerBarSettings extends FormattingSettingsCard {
         this.maxVisibleSections,
         this.fanDirection,
         this.titleInline,
+        this.barAlignHorizontal,
+        this.barAlignVertical,
+        this.sectionLayout,
     ];
+}
+
+/** Pane wording for the Fields well (#1186). One source for the card and its groups. */
+export const FIELDS_MODE_RULE =
+    "Each column in Fields becomes its own section and filters that column directly. " +
+    "If Category or Label is bound, the visual uses Advanced mode (driven by a configuration table) and ignores Fields. " +
+    "Sync slicers is not supported: Power BI disables it for a custom slicer bound to more than one field.";
+export const FIELDS_IGNORED_REASON =
+    "Advanced mode is on because Category or Label is bound, so Fields is ignored. Remove Category and Label to use Fields.";
+
+/** 1.1.1.23: shown up front (not only in the hover tooltip) when Advanced mode
+ *  makes Fields settings inert. Neil 2026-12-15: Period in Fields AND in
+ *  Category greyed every Fields group and he read it as a frozen pane. */
+export const FIELDS_ADVANCED_NOTE =
+    "Advanced mode: Category or Label is in use, so these Fields settings don't apply. Remove Category and Label to use them.";
+export const FIELDS_IGNORED_HINT = "Fields ignored: Category/Label in use";
+
+export interface FieldSectionPane {
+    name: string;
+    queryName: string;
+    displayMode: string;
+    selectionMode: string;
+    defaultValue: string;
+}
+
+/**
+ * Per-section settings for simple mode (#1186). Reuses the sectionOverride
+ * object declared in capabilities since 1.0 (displayMode, selectionMode,
+ * defaultValue); each group binds to one Fields column through a metadata
+ * selector (its queryName), so values persist per column. Built per update
+ * and added to the model only when the Fields well is bound, so the pane of a
+ * report that never binds Fields is unchanged.
+ */
+export class SectionOverrideCard extends formattingSettings.CompositeCard {
+    name = "sectionOverride";
+    displayName = "Fields sections";
+    description = FIELDS_MODE_RULE;
+    groups: formattingSettings.Group[] = [];
+
+    constructor(sections: FieldSectionPane[], ignored: boolean, globalSelection: string) {
+        super();
+        if (ignored) {
+            // Advanced mode: no per-field groups at all, so nothing in the pane
+            // looks editable and nothing is written. One disabled group carries
+            // the reason as visible text (a TextInput on the advancedNote text
+            // property, which nothing reads). Saved per-field values are left
+            // exactly as persisted and apply again once Category/Label go.
+            this.groups = [new formattingSettings.Group({
+                name: "advancedMode",
+                displayName: "Advanced mode is on",
+                disabled: true,
+                disabledReason: FIELDS_IGNORED_REASON,
+                slices: [new formattingSettings.TextInput({
+                    name: "advancedNote",
+                    displayName: "Why these settings are off",
+                    placeholder: "",
+                    value: FIELDS_ADVANCED_NOTE,
+                })],
+            })];
+            return;
+        }
+        this.groups = sections.map((section, i) => {
+            const selector = { metadata: section.queryName };
+            const displayItems = [
+                { displayName: "Auto", value: "auto" },
+                { displayName: "Chips", value: "chips" },
+                { displayName: "Dropdown", value: "dropdown" },
+            ];
+            const selectionItems = [
+                { displayName: "Single", value: "single" },
+                { displayName: "Multi", value: "multi" },
+            ];
+            const display = section.displayMode === "chips" || section.displayMode === "dropdown" ? section.displayMode : "auto";
+            const selection = section.selectionMode === "single" || section.selectionMode === "multi" ? section.selectionMode : globalSelection;
+            return new formattingSettings.Group({
+                name: `fieldSection${i}`,
+                displayName: section.name,
+                collapsible: true,
+                disabled: ignored,
+                disabledReason: ignored ? FIELDS_IGNORED_REASON : undefined,
+                slices: [
+                    new formattingSettings.ItemDropdown({
+                        name: "displayMode",
+                        displayName: "Display mode",
+                        items: displayItems,
+                        value: displayItems.find(item => item.value === display),
+                        selector,
+                    }),
+                    new formattingSettings.ItemDropdown({
+                        name: "selectionMode",
+                        displayName: "Selection mode",
+                        items: selectionItems,
+                        value: selectionItems.find(item => item.value === selection) || selectionItems[0],
+                        selector,
+                    }),
+                    new formattingSettings.TextInput({
+                        name: "defaultValue",
+                        displayName: "Default value",
+                        description: "Item label to select when the report opens. Leave empty for no default.",
+                        placeholder: "",
+                        value: section.defaultValue,
+                        selector,
+                    }),
+                ],
+            });
+        });
+    }
+}
+
+/**
+ * Status chip (#1192): a read-only chip showing the Status measure (e.g.
+ * [Last Complete Load] → "Data to 10/12/2026"). The card is in the model so
+ * populate reads its saved values, but it is shown in the pane only while the
+ * Status well is bound (visual.ts sets `visible`), the same rule as the Fields
+ * sections card: a report without the well keeps the 1.1.1.19 pane.
+ *
+ * Until the author sets them, neither colour picker's declared value is
+ * painted: the chip has no fill (so it does not read as a pressable chip) and
+ * takes the surface tone's muted ink. A picked fill or text colour is used as set.
+ */
+export const STATUS_CHIP_FILL_DEFAULT = "#f5f4f0";
+export const STATUS_CHIP_TEXT_DEFAULT = "#5e5d5a";
+
+export class StatusChipSettings extends FormattingSettingsCard {
+    name = "statusChip";
+    displayName = "Status chip";
+    description = "Shows the Status measure as a chip that cannot be clicked.";
+    visible = false;
+
+    show = new formattingSettings.ToggleSwitch({
+        name: "show",
+        displayName: "Show",
+        value: true,
+    });
+    topLevelSlice = this.show;
+    prefix = new formattingSettings.TextInput({
+        name: "prefix",
+        displayName: "Prefix label",
+        description: "Text before the value, e.g. \"Data to\". Leave empty for the value alone.",
+        placeholder: "",
+        value: "",
+    });
+    textColor = new formattingSettings.ColorPicker({
+        name: "textColor",
+        displayName: "Text colour",
+        value: { value: STATUS_CHIP_TEXT_DEFAULT },
+    });
+    fillColor = new formattingSettings.ColorPicker({
+        name: "fillColor",
+        displayName: "Chip fill",
+        value: { value: STATUS_CHIP_FILL_DEFAULT },
+    });
+    position = new formattingSettings.ItemDropdown({
+        name: "position",
+        displayName: "Position",
+        items: [
+            { displayName: "Start", value: "start" },
+            { displayName: "End", value: "end" },
+        ],
+        value: { displayName: "End", value: "end" },
+    });
+
+    slices: FormattingSettingsSlice[] = [this.prefix, this.textColor, this.fillColor, this.position];
+}
+
+/**
+ * Logo (v1.1.1.21, ROADMAP "v1.1.2.0 Header Bar", logo part). Off by default,
+ * so a saved report renders exactly as 1.1.1.20.
+ *
+ * Image storage: a TextInput holding a data: URI. powerbi-visuals-utils-
+ * formattingmodel 6.0.4 ships an ImageUpload slice, but API 5.11.0's
+ * capabilities schema has no image value type to back it (valueType keys:
+ * bool, enumeration, fill, fillRule, formatting, integer, numeric, filter,
+ * operations, text, scripting, geography), and Microsoft Learn's format-pane
+ * mapping table lists none. Only svg/png/jpeg data URIs are drawn (visual.ts
+ * safeLogoSrc); anything else, http(s) included, draws nothing. No network.
+ */
+export const LOGO_HEIGHT_DEFAULT = 32;
+export const LOGO_HEIGHT_MIN = 16;
+export const LOGO_HEIGHT_MAX = 64;
+
+export class LogoSettings extends FormattingSettingsCard {
+    name = "logo";
+    displayName = "Logo";
+    description = "A logo in a header row above the bar, beside the title when both use the same position.";
+
+    show = new formattingSettings.ToggleSwitch({
+        name: "show",
+        displayName: "Show logo",
+        value: false,
+    });
+    topLevelSlice = this.show;
+    image = new formattingSettings.TextInput({
+        name: "image",
+        displayName: "Logo image",
+        description: "Paste a data URI (data:image/svg+xml, data:image/png or data:image/jpeg). Keep it under 100 KB; SVG is preferred. Values over 200,000 characters are not drawn. Web links are not loaded.",
+        placeholder: "data:image/svg+xml;base64,…",
+        value: "",
+    });
+    position = new formattingSettings.ItemDropdown({
+        name: "position",
+        displayName: "Position",
+        items: [
+            { displayName: "Left", value: "left" },
+            { displayName: "Centre", value: "center" },
+            { displayName: "Right", value: "right" },
+        ],
+        value: { displayName: "Left", value: "left" },
+    });
+    autoHeight = new formattingSettings.ToggleSwitch({
+        name: "autoHeight",
+        displayName: "Auto height",
+        description: "Match the title's line height (24 px without a title).",
+        value: true,
+    });
+    height = new formattingSettings.NumUpDown({
+        name: "height",
+        displayName: "Height (px)",
+        value: LOGO_HEIGHT_DEFAULT,
+        options: {
+            minValue: { type: powerbi.visuals.ValidatorType.Min, value: LOGO_HEIGHT_MIN },
+            maxValue: { type: powerbi.visuals.ValidatorType.Max, value: LOGO_HEIGHT_MAX },
+        },
+    });
+    gap = new formattingSettings.NumUpDown({
+        name: "gap",
+        displayName: "Gap to title (px)",
+        value: 8,
+        options: {
+            minValue: { type: powerbi.visuals.ValidatorType.Min, value: 0 },
+            maxValue: { type: powerbi.visuals.ValidatorType.Max, value: 32 },
+        },
+    });
+
+    slices: FormattingSettingsSlice[] = [this.image, this.position, this.autoHeight, this.height, this.gap];
 }
 
 export class VisualFormattingSettingsModel extends FormattingSettingsModel {
     titleSettings = new TitleSettings();
+    logo = new LogoSettings();
     slicerBarCard = new SlicerBarSettings();
+    statusChip = new StatusChipSettings();
     background = new BackgroundSettings();
     codexTheme = new CodexThemeSettings();
     cardSignature = new CardSignatureSettings();
@@ -204,5 +479,12 @@ export class VisualFormattingSettingsModel extends FormattingSettingsModel {
 
     licence = new LicenceSettings();
 
-    cards = [this.titleSettings, this.slicerBarCard, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
+    // statusChip is hidden (visible=false) unless the Status well is bound,
+    // so the built pane of a report without it is the 1.1.1.19 pane.
+    cards = [this.titleSettings, this.logo, this.slicerBarCard, this.statusChip, this.background, this.codexTheme, this.cardSignature, this.visualBorder, this.licence];
+
+    /** Simple mode (#1186): the Fields sections card sits right after Slicer Bar. */
+    addFieldsCard(card: SectionOverrideCard): void {
+        (this.cards as formattingSettings.Cards[]).splice(this.cards.indexOf(this.slicerBarCard) + 1, 0, card);
+    }
 }

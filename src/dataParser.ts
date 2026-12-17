@@ -3,6 +3,7 @@
 import powerbi from "powerbi-visuals-api";
 import DataView = powerbi.DataView;
 import { formatModelNumber } from "./shared/numberFormat";
+import { formatDate } from "./shared/dateFormat";
 
 /* ─── Interfaces ─── */
 
@@ -35,6 +36,9 @@ export interface SlicerSection {
     sectionSort: number;
     /** Items in this section, sorted by sortOrder */
     items: SlicerItem[];
+    /** Simple mode only: queryName of the Fields column behind this section
+     * (the format-pane selector for its sectionOverride settings). */
+    fieldQueryName?: string;
 }
 
 /* ─── Bridge Table Row ─── */
@@ -136,7 +140,10 @@ export function parseDataView(dataView: DataView, locale?: string): SlicerSectio
     // the visual lands it in Category (the first well). Bridge mode (both
     // bound) is unchanged.
     const effLabelIdx = labelIdx !== undefined ? labelIdx : catIdx;
-    if (effLabelIdx === undefined) return [];
+    // Simple mode (#1186): Category and Label both unbound, one or more
+    // columns in the Fields well. Advanced (table-driven) mode wins whenever
+    // Category or Label is bound, so every saved report keeps its behaviour.
+    if (effLabelIdx === undefined) return parseFieldsWell(dataView, locale);
     const singleSectionName: string | null = (catIdx === undefined || labelIdx === undefined)
         ? (categories[effLabelIdx].source.displayName || "Filter")
         : null;
@@ -277,4 +284,202 @@ export function parseDataView(dataView: DataView, locale?: string): SlicerSectio
     sections.sort((a, b) => a.sectionSort - b.sectionSort);
 
     return sections;
+}
+
+/* ─── Simple mode: the Fields well (#1186) ─── */
+
+/** Spacing between field sections in the shared numeric sort key, so a
+ * section's minimum item sort (which update() recomputes from its items)
+ * still equals its position in the Fields well. */
+const FIELD_SORT_STRIDE = 1e6;
+
+function readSectionOverride(source: powerbi.DataViewMetadataColumn): { displayMode: string; selectionMode: string; defaultValue: string } {
+    const o = (source as { objects?: powerbi.DataViewObjects }).objects?.sectionOverride || {};
+    const text = (v: unknown) => (typeof v === "string" ? v : "");
+    return {
+        displayMode: text(o.displayMode).toLowerCase(),
+        selectionMode: text(o.selectionMode).toLowerCase(),
+        defaultValue: text(o.defaultValue),
+    };
+}
+
+function rawKey(raw: powerbi.PrimitiveValue): string {
+    return JSON.stringify(raw instanceof Date ? raw.toISOString() : raw ?? null);
+}
+
+/**
+ * Distinct values of Fields column `k`, in the order the host delivered them.
+ *
+ * Power BI sends the rows sorted by each column's sort-by column, in well order
+ * (measured in Desktop 2.160, #1186: Period[Period] sorted by Period[Sort] arrives
+ * Yesterday, This week, ..., Custom; rows of two columns arrive grouped by the
+ * first, the second sorted inside each group). A custom visual cannot see the
+ * sort-by column, so arrival order is the only carrier of it.
+ *
+ * Column 0: first-seen order. Column k > 0: rows are grouped by the values of
+ * columns 0..k-1, and each group lists its own values of column k in order.
+ * Those within-group orders are merged into one: a topological sort of the
+ * "a before b" pairs, ties broken by first-seen. If the pairs conflict (a cycle)
+ * the column falls back to first-seen order.
+ */
+export function arrivalOrder(columns: powerbi.PrimitiveValue[][], k: number): powerbi.PrimitiveValue[] {
+    const col = columns[k] || [];
+    const index = new Map<string, number>();
+    const raws: powerbi.PrimitiveValue[] = [];
+    for (const raw of col) {
+        const key = rawKey(raw);
+        if (!index.has(key)) { index.set(key, raws.length); raws.push(raw); }
+    }
+    if (k === 0 || raws.length < 2) return raws;
+
+    const n = raws.length;
+    const after: Set<number>[] = raws.map(() => new Set<number>());
+    const indegree = new Array<number>(n).fill(0);
+    const lastInGroup = new Map<string, number>();
+    for (let r = 0; r < col.length; r++) {
+        const group = JSON.stringify(columns.slice(0, k).map(c => rawKey(c[r])));
+        const cur = index.get(rawKey(col[r]))!;
+        const prev = lastInGroup.get(group);
+        if (prev !== undefined && prev !== cur && !after[prev].has(cur)) {
+            after[prev].add(cur);
+            indegree[cur]++;
+        }
+        lastInGroup.set(group, cur);
+    }
+    const out: number[] = [];
+    const done = new Array<boolean>(n).fill(false);
+    for (let step = 0; step < n; step++) {
+        let pick = -1;
+        for (let i = 0; i < n; i++) if (!done[i] && indegree[i] === 0) { pick = i; break; }
+        if (pick < 0) return raws;          // cycle: conflicting orders, keep first-seen
+        done[pick] = true;
+        out.push(pick);
+        for (const j of after[pick]) indegree[j]--;
+    }
+    return out.map(i => raws[i]);
+}
+
+export interface FieldColumnInfo {
+    column: powerbi.DataViewCategoryColumn;
+    name: string;
+    queryName: string;
+    override: { displayMode: string; selectionMode: string; defaultValue: string };
+}
+
+/**
+ * The Fields-well columns in well order, each with its unique section name
+ * (display name; a repeat gets " (2)" since names key selections) and the
+ * sectionOverride values persisted against it. `advanced` is true when
+ * Category or Label is bound, which makes the visual ignore Fields.
+ */
+export function describeFieldsWell(dataView: DataView): { advanced: boolean; fields: FieldColumnInfo[] } {
+    const categories = dataView?.categorical?.categories || [];
+    const advanced = categories.some(c => c.source.roles?.category || c.source.roles?.label);
+    const usedNames = new Set<string>();
+    const fields = categories.filter(c => c.source.roles?.fields).map((column, fieldIndex) => {
+        const baseName = column.source.displayName || `Field ${fieldIndex + 1}`;
+        let name = baseName;
+        for (let n = 2; usedNames.has(name); n++) name = `${baseName} (${n})`;
+        usedNames.add(name);
+        return { column, name, queryName: column.source.queryName || "", override: readSectionOverride(column.source) };
+    });
+    return { advanced, fields };
+}
+
+/**
+ * One section per column in the Fields well. Items are the column's distinct
+ * values in host arrival order (see arrivalOrder: this carries the model's
+ * sort-by column); the filter target is the column itself (source.expr,
+ * then queryName), so a selection filters that column directly. Per-section
+ * display mode, selection mode and default come from the sectionOverride
+ * object persisted against the column (format pane, selector = column queryName).
+ */
+function parseFieldsWell(dataView: DataView, locale?: string): SlicerSection[] {
+    const sections: SlicerSection[] = [];
+    const fields = describeFieldsWell(dataView).fields;
+    const columns = fields.map(f => (f.column.values || []) as powerbi.PrimitiveValue[]);
+    fields.forEach(({ column, name, queryName, override }, fieldIndex) => {
+        const raws = arrivalOrder(columns, fieldIndex);
+        if (raws.length === 0) return;
+
+        const items: SlicerItem[] = raws.map((raw, rank) => ({
+            label: raw === null || raw === undefined ? "(Blank)"
+                : raw === "" ? "(Empty)"
+                : raw instanceof Date ? raw.toLocaleDateString(locale)
+                : typeof raw === "number" ? formatModelNumber(raw, column.source.format, locale)
+                : String(raw),
+            rawValue: raw instanceof Date ? raw.toISOString() : raw ?? null,
+            value: "",
+            shortLabel: "",
+            sort: fieldIndex * FIELD_SORT_STRIDE + rank,
+        }));
+
+        let filterTarget = extractColumnTarget(column);
+        if (!filterTarget) {
+            const qn = column.source.queryName || "";
+            const dotIdx = qn.lastIndexOf(".");
+            if (dotIdx > 0) {
+                filterTarget = {
+                    table: qn.substring(0, dotIdx).replace(/^'|'$/g, ""),
+                    column: qn.substring(dotIdx + 1),
+                };
+            }
+        }
+
+        const displayModeSet = override.displayMode === "chips" || override.displayMode === "dropdown";
+        const selectionModeSet = override.selectionMode === "single" || override.selectionMode === "multi";
+        sections.push({
+            name,
+            displayMode: displayModeSet ? override.displayMode : (items.length <= 8 ? "chips" : "dropdown"),
+            displayModeFromData: displayModeSet,
+            selectionMode: selectionModeSet ? override.selectionMode : "single",
+            selectionModeFromData: selectionModeSet,
+            interactive: filterTarget !== null,
+            filterTarget,
+            defaultValue: override.defaultValue,
+            sectionSort: fieldIndex * FIELD_SORT_STRIDE,
+            items,
+            fieldQueryName: queryName,
+        });
+    });
+    return sections;
+}
+
+/* ─── Status measure (#1192) ─── */
+
+const isBlank = (v: unknown): boolean => v === null || v === undefined || v === "";
+
+/**
+ * The Status well's text, or null when the well is unbound or every value is
+ * blank (no chip). The measure arrives once per category row (categorical
+ * mapping), so one value is chosen (Orion, 2026-12-11):
+ *   - a date measure (column type dateTime, or Date values): the LATEST non-blank
+ *     date, formatted with the column's own format string (shared dateFormat);
+ *   - anything else: the FIRST non-blank value in row order — a number through
+ *     the shared formatModelNumber with the column's format, text as written.
+ * With no Category or Fields bound there is one row, the measure's total.
+ */
+export function parseStatus(dataView: DataView, locale?: string): string | null {
+    const column = dataView?.categorical?.values?.find(c => c?.source?.roles?.status);
+    if (!column) return null;
+    const source = column.source;
+    const values = (column.values || []) as unknown[];
+    const format = source.format;
+    const isDateType = !!source.type?.dateTime || values.some(v => v instanceof Date);
+    if (isDateType) {
+        let latest: Date | null = null;
+        for (const v of values) {
+            if (isBlank(v)) continue;
+            const d = v instanceof Date ? v : new Date(v as string | number);
+            if (!Number.isFinite(d.getTime())) continue;
+            if (!latest || d.getTime() > latest.getTime()) latest = d;
+        }
+        if (!latest) return null;
+        const text = formatDate(latest, format, locale || "en-US");
+        return text === "" ? null : text;
+    }
+    const first = values.find(v => !isBlank(v));
+    if (first === undefined) return null;
+    if (typeof first === "number") return Number.isFinite(first) ? formatModelNumber(first, format, locale) : null;
+    return String(first);
 }

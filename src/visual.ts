@@ -14,13 +14,14 @@ import ISelectionManager = powerbi.extensibility.ISelectionManager;
 import ITooltipService = powerbi.extensibility.ITooltipService;
 import VisualTooltipDataItem = powerbi.extensibility.VisualTooltipDataItem;
 import IFilter = powerbi.IFilter;
+import DataView = powerbi.DataView;
 
-import { dataViewWildcard } from "powerbi-visuals-utils-dataviewutils";
 import { ColorHelper } from "powerbi-visuals-utils-colorutils";
 
-import { VisualFormattingSettingsModel, textAlignFor } from "./settings";
+import { VisualFormattingSettingsModel, SectionOverrideCard, FIELDS_IGNORED_HINT, FIELDS_ADVANCED_NOTE, textAlignFor, LOGO_HEIGHT_MIN, LOGO_HEIGHT_MAX, LOGO_HEIGHT_DEFAULT } from "./settings";
+import { safeLogoSrc, logoSlotFor, LogoSlot } from "./logo";
 import { toRgba, compositeOver, contrastInk, contrastRatio, mutedInk } from "./shared/colorHelpers";
-import { parseDataView, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
+import { parseDataView, describeFieldsWell, parseStatus, SlicerSection, SlicerItem, FilterValue } from "./dataParser";
 import { Theme, accentToken, bandColor } from "./shared/bandEngine";
 import { surfaceTokens, TABULAR_NUMS } from "./shared/designTokens";
 import {
@@ -63,6 +64,44 @@ interface BasicFilter extends IFilter {
     filterType: number;
 }
 
+/**
+ * Every uid in the format pane model must be unique (formatting-model-api.d.ts:
+ * "A unique Identifier"). formattingmodel 6.0.4 only de-duplicates slice uids
+ * WITHIN a group, so the Fields sections card (one group per bound field, each
+ * with displayMode / selectionMode / defaultValue) handed the pane the same
+ * three uids once per field from 1.1.1.15 to 1.1.1.21; suspected cause of the
+ * Desktop pane freeze (Neil 2026-12-15). A repeat gets the util's own suffix
+ * style (-1, -2, ...); the first keeps its uid, and descriptors/selectors are
+ * untouched, so saved values still bind per field. tests/pane_uids.cjs guards it.
+ */
+function uniqueSliceUids(model: powerbi.visuals.FormattingModel): powerbi.visuals.FormattingModel {
+    const seen = new Map<string, number>();
+    const claim = (o: { uid?: string } | undefined) => {
+        if (!o || typeof o.uid !== "string") return;
+        const n = seen.get(o.uid);
+        if (n === undefined) { seen.set(o.uid, 0); return; }
+        let k = n + 1;
+        while (seen.has(`${o.uid}-${k}`)) k++;
+        seen.set(o.uid, k);
+        o.uid = `${o.uid}-${k}`;
+        seen.set(o.uid, 0);
+    };
+    for (const card of model.cards as any[]) {
+        claim(card);
+        claim(card.topLevelToggle);
+        for (const group of card.groups || []) {
+            claim(group);
+            claim(group.topLevelToggle);
+            for (const slice of group.slices || []) claim(slice);
+            for (const item of group.container?.containerItems || []) {
+                claim(item);
+                for (const slice of item.slices || []) claim(slice);
+            }
+        }
+    }
+    return model;
+}
+
 export class Visual implements IVisual {
     private static instanceCount = 0;
     private instanceId = ++Visual.instanceCount;
@@ -88,6 +127,10 @@ export class Visual implements IVisual {
 
     // DOM
     private slicerRow: HTMLElement;
+    /** Where the section being rendered appends its label, chips and dropdowns:
+     * the bar row itself, or that section's own row when Section layout is
+     * "One row per section" (#1191). */
+    private sectionHost: HTMLElement;
 
     // Currently open dropdown
     private openDropdownId: string = "";
@@ -142,6 +185,11 @@ export class Visual implements IVisual {
     // a saved report that set this colour renders exactly as it renders today.
     private chipTextColorAuthored: boolean = false;
     private labelColorAuthored = false;
+    // Status chip (#1192): the chosen, formatted Status measure text (null =
+    // no chip) and whether the author set each of its two colours.
+    private statusText: string | null = null;
+    private statusFillAuthored = false;
+    private statusTextAuthored = false;
     private titleColorAuthored = false;
     private resolvedLabelColorHex = "#5e5d5a";
 
@@ -155,6 +203,13 @@ export class Visual implements IVisual {
     // v2 standard) — persistent div above the slicer row, hidden unless
     // showTitle && titleText (render-nothing default, D-06).
     private titleEl: HTMLElement;
+    // Logo header row (v1.1.1.21): built on first use and attached only while a
+    // valid logo is shown, so a report with Show logo off keeps the 1.1.1.20 DOM.
+    private headerEl: HTMLElement | null = null;
+    // 1.1.1.23: Fields bound but ignored (Category/Label in use) while the
+    // report is being edited. Never true in reading view.
+    private fieldsIgnoredHint = false;
+    private logoEl: HTMLImageElement | null = null;
     // Corner-bracket card signature (suite kit) — accent-tinted overlay on the
     // full-tile root, painted above the bar. pointer-events:none.
     private cornerSignature: CardSignatureHandle | null = null;
@@ -230,6 +285,7 @@ export class Visual implements IVisual {
         this.slicerRow = document.createElement("div");
         this.slicerRow.className = "osb-slicer-row";
         this.target.appendChild(this.slicerRow);
+        this.sectionHost = this.slicerRow;
 
         // Corner-bracket card signature (suite kit) — appended last so it
         // overlays the bar; accent-tinted, refreshed per render via
@@ -282,6 +338,8 @@ export class Visual implements IVisual {
         this.target.style.display = "";
 
         if (!options?.dataViews?.[0]) {
+            this.statusText = null;
+            this.fieldsIgnoredHint = false;
             this.resetData();
             this.renderSlicerBar(options.viewport.width);
             this.events.renderingFinished(options);
@@ -312,9 +370,20 @@ export class Visual implements IVisual {
             // ColorHelper.getColorForMeasure(dataView.metadata.objects, ...)
             // path, falling back to the static format-pane value otherwise.
             const chipFmt = this.formattingSettings.slicerBarCard;
-            chipFmt.chipColor.selector = dataViewWildcard.createDataViewWildcardSelector(
-                dataViewWildcard.DataViewWildcardMatchingOption.InstancesAndTotals
-            );
+            // #1190 (Neil 2026-12-11, "switch back to the blue"): chipColor and
+            // chipTextColor are WHOLE-VISUAL colours, so they carry NO selector.
+            // From 9bb187b / 2df76ef (2026-07-09) to 1.1.1.17 they carried a
+            // dataViewWildcard selector, and Desktop then saved a picked constant
+            // ONLY as per-row objects (categories[0].objects[i]); metadata.objects
+            // stayed empty, so populate and the render both read the default cyan.
+            // Without a selector a new pick persists in metadata.objects (pane and
+            // render agree; a rule still resolves through getColorForMeasure). A
+            // report saved under the old wildcard path is read back by
+            // adoptWildcardSavedColour(): the same colour on every row is the
+            // author's constant (Variance Waterfall 1.0.0.23 rule).
+            this.adoptWildcardSavedColour(dv, chipFmt.chipColor, "chipColor");
+            this.adoptWildcardSavedColour(dv, chipFmt.chipTextColor, "chipTextColor");
+            chipFmt.chipColor.selector = undefined;
             chipFmt.chipColor.altConstantSelector = undefined;
             this.chipColorHelper = new ColorHelper(
                 this.host.colorPalette,
@@ -334,9 +403,7 @@ export class Visual implements IVisual {
             // resolved once per update via dataView.metadata.objects.
             // Applies to the chip LABEL text only — the selection-state
             // fill/border chrome is untouched (T-14-05).
-            chipFmt.chipTextColor.selector = dataViewWildcard.createDataViewWildcardSelector(
-                dataViewWildcard.DataViewWildcardMatchingOption.InstancesAndTotals
-            );
+            chipFmt.chipTextColor.selector = undefined; // #1190: whole-visual, no selector (see chipColor above)
             chipFmt.chipTextColor.altConstantSelector = undefined;
             this.chipTextColorHelper = new ColorHelper(
                 this.host.colorPalette,
@@ -351,11 +418,40 @@ export class Visual implements IVisual {
             // and getColorForMeasure both read, so its slicerBar.chipTextColor
             // entry exists if and only if the author persisted one.
             const chipTextObject = (dv.metadata?.objects as any)?.slicerBar?.chipTextColor;
-            this.chipTextColorAuthored = chipTextObject !== undefined && chipTextObject !== null;
+            this.chipTextColorAuthored = (chipTextObject !== undefined && chipTextObject !== null)
+                || this.wildcardSaved.has("chipTextColor");
             this.labelColorAuthored = (dv.metadata?.objects as any)?.slicerBar?.labelColor != null;
             this.titleColorAuthored = (dv.metadata?.objects as any)?.titleSettings?.titleColor != null;
+            // Height (px) is only meaningful with Auto height off.
+            this.formattingSettings.logo.height.visible = !this.formattingSettings.logo.autoHeight.value;
 
             const parsed = parseDataView(dv, this.host.locale);
+
+            // Status chip (#1192): read-only, outside this.sections, so no
+            // selection, filter or Clear all ever reaches it. Its card is shown
+            // only while the Status well is bound (metadata carries the column
+            // even when it has no rows).
+            const statusBound = (dv.metadata?.columns || []).some(c => c?.roles?.status)
+                || (dv.categorical?.values || []).some(c => c?.source?.roles?.status);
+            this.formattingSettings.statusChip.visible = statusBound;
+            this.statusText = statusBound ? parseStatus(dv, this.host.locale) : null;
+            const statusObject = (dv.metadata?.objects as any)?.statusChip;
+            this.statusFillAuthored = statusObject?.fillColor != null;
+            this.statusTextAuthored = statusObject?.textColor != null;
+
+            // Simple mode pane (#1186): per-section settings appear only when
+            // the Fields well is bound, so a report without it keeps its pane.
+            const fieldsWell = describeFieldsWell(dv);
+            // ViewMode: 0 View, 1 Edit, 2 InFocusEdit (visuals-api.d.ts).
+            const editing = options.viewMode === 1 || options.viewMode === 2;
+            this.fieldsIgnoredHint = editing && fieldsWell.advanced && fieldsWell.fields.length > 0;
+            if (fieldsWell.fields.length) {
+                this.formattingSettings.addFieldsCard(new SectionOverrideCard(
+                    fieldsWell.fields.map(f => ({ name: f.name, queryName: f.queryName, ...f.override })),
+                    fieldsWell.advanced,
+                    String(this.formattingSettings.slicerBarCard.defaultSelectionMode.value?.value || "single"),
+                ));
+            }
             if (!parsed.length) {
                 this.resetData();
                 this.renderSlicerBar(options.viewport.width);
@@ -482,7 +578,7 @@ export class Visual implements IVisual {
 
     public getFormattingModel(): powerbi.visuals.FormattingModel {
         this.formattingSettings.codexTheme.reveal();
-        return this.formattingSettingsService.buildFormattingModel(this.formattingSettings);
+        return uniqueSliceUids(this.formattingSettingsService.buildFormattingModel(this.formattingSettings));
     }
 
     private resetData(): void {
@@ -630,6 +726,8 @@ export class Visual implements IVisual {
             this.titleEl.style.display = "none";
         }
 
+        this.renderLogoHeader(showTitle && !titleInline);
+
         // Fill-tile background (D-05): the bar band was painted before, leaving
         // the host tile visible above/below the bar = "multiple backgrounds".
         // Paint the full-height ROOT instead and keep the bar row transparent,
@@ -702,9 +800,40 @@ export class Visual implements IVisual {
             muted: false,
         });
 
-        // Right-justify the bar when fan direction is left
+        // ─── Bar alignment (#1191) ──────────────────────────────────────
+        // Horizontal Auto is the pre-1.1.1.19 rule: right-justify when the
+        // dropdown direction is Fan Left, otherwise left. Since 01b688f (v2
+        // look) the Clear All button's `margin-left:auto` soaked up the free
+        // space, so that justify-content did nothing (#1191 G1); Right and
+        // Centre therefore zero that margin inline, which packs Clear All and
+        // the total beside the sections. Left (and Auto without Fan Left)
+        // leaves the button's stylesheet margin alone: no new inline style.
         const dir = String(s.fanDirection.value.value || "auto");
-        this.slicerRow.style.justifyContent = dir === "left" ? "safe flex-end" : "";
+        const hAlignSet = String(s.barAlignHorizontal?.value?.value || "auto");
+        const hAlign = hAlignSet === "auto" ? (dir === "left" ? "right" : "left") : hAlignSet;
+        this.slicerRow.style.justifyContent = hAlign === "right" ? "safe flex-end"
+            : hAlign === "center" ? "safe center" : "";
+        // Vertical. Top keeps the root exactly as 1.1.1.9 to 1.1.1.18 render it:
+        // update() resets display to "" (block) after the licence check, so the
+        // constructor's flex centring never applied and the bar sits at the top
+        // (#1191 G1, commit 7be53c4). Middle and Bottom turn the flex column
+        // back on and pin the root to the viewport height, so they do not
+        // depend on the host giving the parent a definite height.
+        const vAlign = String(s.barAlignVertical?.value?.value || "top");
+        const viewportHeight = this.lastUpdateOptions?.viewport?.height;
+        if (vAlign !== "top" && viewportHeight > 0) {
+            this.target.style.display = "flex";
+            this.target.style.justifyContent = vAlign === "bottom" ? "safe flex-end" : "safe center";
+            this.target.style.height = `${viewportHeight}px`;
+        } else {
+            this.target.style.justifyContent = "center";
+            this.target.style.height = "100%";
+        }
+        // Section layout: "One row per section" stacks each section on its own
+        // row; the stack is one flex item of the bar, so both alignments move it
+        // as a unit and the rows inside it stay left-aligned (labels line up).
+        // It applies in Fields and Advanced mode alike: both feed this.sections.
+        const stacked = String(s.sectionLayout?.value?.value || "row") === "stacked";
 
         // "Max visible sections" caps how wide the bar gets, but a section it
         // hid could still hold an active selection — a configured default, or
@@ -717,8 +846,26 @@ export class Visual implements IVisual {
         const visibleSections = this.sections.filter((section, index) =>
             index < maxSections || (this.selections.get(section.name)?.size || 0) > 0);
 
+        // Status chip (#1192), Start: the first bar item after an inline title.
+        const statusPosition = String(this.formattingSettings.statusChip.position?.value?.value || "end");
+        const startChip = statusPosition === "start" ? this.makeStatusChip(s) : null;
+        if (startChip) this.slicerRow.appendChild(startChip);
+
+        let stack: HTMLElement | null = null;
+        if (stacked && visibleSections.length > 0) {
+            stack = document.createElement("div");
+            stack.className = "osb-section-stack";
+            this.slicerRow.appendChild(stack);
+        }
+        this.sectionHost = this.slicerRow;
+
         for (const section of visibleSections) {
-            if (sectionCount > 0) {
+            if (stack) {
+                const sectionRow = document.createElement("div");
+                sectionRow.className = "osb-section-row";
+                stack.appendChild(sectionRow);
+                this.sectionHost = sectionRow;
+            } else if (sectionCount > 0) {
                 const sep = document.createElement("span");
                 sep.className = "osb-slicer-sep";
                 this.slicerRow.appendChild(sep);
@@ -736,7 +883,7 @@ export class Visual implements IVisual {
             label.style.fontWeight = this.weightFor(s.labelBold?.value, "400");
             label.style.fontStyle = s.labelItalic?.value ? "italic" : "normal";
             label.style.textDecoration = s.labelUnderline?.value ? "underline" : "none";
-            this.slicerRow.appendChild(label);
+            this.sectionHost.appendChild(label);
 
             // v2 mono count badge (LOOK-05, §1 micro/count token) — one per
             // interactive filter group, dims at zero. Derived entirely from
@@ -751,7 +898,7 @@ export class Visual implements IVisual {
                     ? this.defaultInk(this.resolvedRootSurfaceHex, accentHex) : secondaryInk);
                 countBadge.style.borderColor = hc ? fg : surf.border;
                 countBadge.style.opacity = "1";
-                this.slicerRow.appendChild(countBadge);
+                this.sectionHost.appendChild(countBadge);
             }
 
             if (!section.interactive) {
@@ -761,6 +908,12 @@ export class Visual implements IVisual {
             } else {
                 this.renderChipsSection(section, s);
             }
+        }
+        this.sectionHost = this.slicerRow;
+        if (startChip && !stack && sectionCount > 0) {
+            const sep = document.createElement("span");
+            sep.className = "osb-slicer-sep";
+            startChip.after(sep);
         }
 
         // v2 suite-level Clear All + total-active count (LOOK-05) — right-
@@ -779,6 +932,7 @@ export class Visual implements IVisual {
             clearAllBtn.dataset.focusKey = "clear-all";
             clearAllBtn.textContent = "✕ " + this.localizationManager.getDisplayName("Clear_All");
             clearAllBtn.style.color = hc ? fg : secondaryInk;
+            if (hAlign !== "left") clearAllBtn.style.marginLeft = "0";
             clearAllBtn.addEventListener("click", (e: MouseEvent) => {
                 e.stopPropagation();
                 for (const clearSection of this.sections) {
@@ -798,6 +952,11 @@ export class Visual implements IVisual {
             totalEl.style.color = hc ? fg : secondaryInk;
             this.slicerRow.appendChild(totalEl);
         }
+        // Status chip (#1192), End (default): the last bar item.
+        if (statusPosition !== "start") {
+            const endChip = this.makeStatusChip(s);
+            if (endChip) this.slicerRow.appendChild(endChip);
+        }
         if (this.filterError) {
             const error = document.createElement("span");
             error.className = "osb-filter-error";
@@ -806,10 +965,137 @@ export class Visual implements IVisual {
             error.style.color = hc ? fg : contrastInk(this.resolvedRootSurfaceHex, "#000000", "#ffffff");
             this.slicerRow.appendChild(error);
         }
+        if (this.fieldsIgnoredHint) {
+            // Edit mode only: Fields and Category/Label are both bound, so the
+            // Fields well is ignored. Not focusable, no listeners.
+            const hint = document.createElement("span");
+            hint.className = "osb-fields-ignored";
+            hint.setAttribute("role", "note");
+            hint.title = FIELDS_ADVANCED_NOTE;
+            hint.textContent = FIELDS_IGNORED_HINT;
+            hint.style.color = hc ? fg : secondaryInk;
+            this.slicerRow.appendChild(hint);
+        }
         if (focusKey) {
             Array.from(this.target.querySelectorAll<HTMLElement>("[data-focus-key]"))
                 .find(element => element.dataset.focusKey === focusKey)?.focus();
         }
+    }
+
+    /* ─── Status chip (#1192) ─── */
+
+    /** The read-only Status chip, or null (well unbound, all blank, or Show
+     *  off). A plain span with role="status": not a button, not focusable, no
+     *  listeners, never in this.sections — clicks and keys select nothing and
+     *  Clear all cannot remove it. Right-click bubbles to the root's context
+     *  menu handler like every other bar element (1180.2.5). */
+    /**
+     * Logo slot (v1.1.1.21). A header row above the bar with three slots (Left,
+     * Centre, Right). When the title is shown above the bar it moves into the
+     * slot named by its own Alignment; if that is the logo's slot the logo comes
+     * first, then the title (navbar order). An inline title stays in the bar.
+     *
+     * Show logo off, or no valid image: the header is detached and the title is
+     * back where 1.1.1.20 puts it, so the DOM is unchanged.
+     *
+     * Policy 1180.2.5 (context menu): the header is a descendant of this.target,
+     * so a right-click on the logo or header bubbles to the target's
+     * contextmenu listener (selectionManager.showContextMenu). Do not stop
+     * propagation on these elements. tests/logo.cjs asserts it.
+     */
+    private renderLogoHeader(titleAbove: boolean): void {
+        const card = this.formattingSettings.logo;
+        const src = card?.show?.value ? safeLogoSrc(card.image?.value) : null;
+
+        // Restore the title to its 1.1.1.20 place before deciding anything. (A
+        // shown, above-bar title was already put back by the title block, which
+        // also reset its padding and width; min-width is ours alone.)
+        this.titleEl.style.minWidth = "";
+        if (this.headerEl && this.headerEl.contains(this.titleEl)) {
+            this.target.insertBefore(this.titleEl, this.slicerRow);
+            this.titleEl.style.padding = "4px 12px 2px";
+            this.titleEl.style.width = "";
+        }
+        if (!src) {
+            if (this.headerEl?.parentElement) this.headerEl.parentElement.removeChild(this.headerEl);
+            if (this.logoEl) this.logoEl.removeAttribute("src");
+            return;
+        }
+
+        if (!this.headerEl) {
+            this.headerEl = document.createElement("div");
+            this.headerEl.className = "osb-slicer-header";
+            for (const slot of ["left", "center", "right"] as LogoSlot[]) {
+                const el = document.createElement("div");
+                el.className = `osb-header-slot osb-header-slot-${slot}`;
+                el.dataset.slot = slot;
+                this.headerEl.appendChild(el);
+            }
+            this.logoEl = document.createElement("img");
+            this.logoEl.className = "osb-slicer-logo";
+            this.logoEl.alt = "Logo";
+            this.logoEl.draggable = false;
+        }
+        const slotEl = (slot: LogoSlot) => this.headerEl.querySelector(`[data-slot="${slot}"]`) as HTMLElement;
+        const logoSlot = logoSlotFor(card.position?.value?.value);
+        const titleFmt = this.formattingSettings.titleSettings;
+        const titleSlot = logoSlotFor(textAlignFor(titleFmt?.titleAlign?.value as string));
+        const gap = Math.max(0, Math.min(32, Number(card.gap?.value ?? 8)));
+
+        let heightPx: number;
+        if (card.autoHeight?.value === false) {
+            const h = Number(card.height?.value);
+            heightPx = Number.isFinite(h) ? Math.max(LOGO_HEIGHT_MIN, Math.min(LOGO_HEIGHT_MAX, Math.round(h))) : LOGO_HEIGHT_DEFAULT;
+        } else {
+            // Auto: the title's line height (font size x 1.5) when it shares the row, else 24 px.
+            const fs = Number(titleFmt?.titleFontSize?.value ?? 14);
+            heightPx = titleAbove
+                ? Math.max(LOGO_HEIGHT_MIN, Math.min(LOGO_HEIGHT_MAX, Math.round(fs * 1.5)))
+                : 24;
+        }
+
+        for (const slot of ["left", "center", "right"] as LogoSlot[]) {
+            const el = slotEl(slot);
+            el.replaceChildren();
+            el.style.gap = `${gap}px`;
+        }
+        this.logoEl.style.height = `${heightPx}px`;
+        if (this.logoEl.getAttribute("src") !== src) this.logoEl.src = src;   // validated data: URI only
+        slotEl(logoSlot).appendChild(this.logoEl);
+        if (titleAbove) {
+            this.titleEl.style.padding = "0";
+            this.titleEl.style.width = "auto";
+            this.titleEl.style.minWidth = "0";
+            slotEl(titleSlot).appendChild(this.titleEl);   // after the logo when they share a slot
+        }
+        if (this.headerEl.parentElement !== this.target || this.headerEl.nextSibling !== this.slicerRow) {
+            this.target.insertBefore(this.headerEl, this.slicerRow);
+        }
+    }
+
+    private makeStatusChip(s: any): HTMLElement | null {
+        const card = this.formattingSettings.statusChip;
+        if (this.statusText === null || !card.show.value) return null;
+        const prefix = String(card.prefix.value ?? "");
+        const text = prefix.trim() ? `${prefix.replace(/\s+$/, "")} ${this.statusText}` : this.statusText;
+        const chip = document.createElement("span");
+        chip.className = "osb-status-chip";
+        chip.setAttribute("role", "status");
+        chip.setAttribute("aria-label", text);
+        chip.textContent = text;
+        this.applyChipFont(chip, s, "500");
+        if (this.isHighContrast) {
+            chip.style.color = this.colorPalette.foreground.value;
+            return chip;
+        }
+        // No fill by default: the chip sits on the bar's own composited surface
+        // and takes that tone's muted ink (legible at 4.5:1 via defaultInk).
+        // A fill or text colour the author set is used as set.
+        const fill = this.statusFillAuthored ? card.fillColor.value.value : null;
+        if (fill) chip.style.background = fill;
+        chip.style.color = this.statusTextAuthored ? card.textColor.value.value
+            : this.defaultInk(fill || this.resolvedRootSurfaceHex, surfaceTokens(this.resolvedTheme).muted);
+        return chip;
     }
 
     /* ─── Static Section (non-interactive display) ─── */
@@ -823,7 +1109,7 @@ export class Visual implements IVisual {
             staticText.textContent = item.value || item.label;
             staticText.style.color = hc ? fg : this.resolvedLabelColorHex;
             staticText.style.fontSize = s.labelFontSize.value + "px";
-            this.slicerRow.appendChild(staticText);
+            this.sectionHost.appendChild(staticText);
         }
     }
 
@@ -850,6 +1136,35 @@ export class Visual implements IVisual {
      * fall back to contrastInk() against that same surface. An ink the AUTHOR
      * set is returned unchanged either way — legible or not, it is theirs.
      */
+    /** #1190: properties whose value this update took from a wildcard per-row save. */
+    private wildcardSaved = new Set<string>();
+    /**
+     * #1190: Desktop saved a constant picked on a dataViewWildcard slice (the
+     * wiring up to 1.1.1.17) ONLY as per-row objects. When metadata.objects has
+     * no value for `prop` and EVERY row of the first category carries the same
+     * slicerBar.<prop> colour, that colour is the author's constant: it becomes
+     * the slice value, so the render and the pane both show it. Rows that
+     * disagree are a rule's per-row output and are left alone. No per-row save
+     * at all (every report the control covers) leaves the slice untouched.
+     */
+    private adoptWildcardSavedColour(dv: DataView, slice: { value: { value: string } }, prop: string): void {
+        if (prop === "chipColor") this.wildcardSaved.clear();
+        const saved = (dv.metadata?.objects as any)?.slicerBar?.[prop];
+        if (saved !== undefined && saved !== null) return;
+        const cat = dv.categorical?.categories?.[0];
+        const rows = cat?.objects;
+        if (!rows || !cat.values || cat.values.length === 0) return;
+        let common = "";
+        for (let i = 0; i < cat.values.length; i++) {
+            const c = (rows[i] as any)?.slicerBar?.[prop]?.solid?.color;
+            if (typeof c !== "string" || !c) return;
+            if (common && c.toLowerCase() !== common.toLowerCase()) return;
+            common = c;
+        }
+        slice.value = { value: common };
+        this.wildcardSaved.add(prop);
+    }
+
     private legibleChipInk(surfaceHex: string): string {
         const ink = String(this.resolvedChipTextColorHex ?? "");
         // #819 rule 3 — an fx-resolved ink is DATA: a conditional-formatting
@@ -1038,7 +1353,7 @@ export class Visual implements IVisual {
                 }
             });
 
-            this.slicerRow.appendChild(chip);
+            this.sectionHost.appendChild(chip);
         }
 
         if (overflow.length > 0) {
@@ -1052,7 +1367,7 @@ export class Visual implements IVisual {
                     panel.appendChild(items);
                 }
             );
-            this.slicerRow.appendChild(group);
+            this.sectionHost.appendChild(group);
         }
     }
 
@@ -1167,7 +1482,7 @@ export class Visual implements IVisual {
                 panel.appendChild(itemsContainer);
             }
         );
-        this.slicerRow.appendChild(group);
+        this.sectionHost.appendChild(group);
 
         // Show shortLabel (e.g. date range) next to trigger when selected
         if (shortLabelText) {
@@ -1179,7 +1494,7 @@ export class Visual implements IVisual {
             subtitle.style.color = hc ? fg : this.resolvedLabelColorHex;
             subtitle.style.opacity = "1";
             subtitle.style.fontSize = (s.labelFontSize.value - 1) + "px";
-            this.slicerRow.appendChild(subtitle);
+            this.sectionHost.appendChild(subtitle);
         }
     }
 
